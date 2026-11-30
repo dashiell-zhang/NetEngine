@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations;
 namespace Application.Model.Site.Article;
 
 /// <summary>
-/// 创建文章
+/// 新增或编辑文章
 /// </summary>
 public class EditArticleDto
 {
@@ -37,6 +37,12 @@ public class EditArticleDto
     /// 正文当前引用的统一文件标识列表
     /// </summary>
     public List<long> ContentFileIdList { get; set; } = [];
+
+
+    /// <summary>
+    /// 本次编辑中明确移除的已保存封面文件标识
+    /// </summary>
+    public List<long> RemovedCoverFileIds { get; set; } = [];
 
 
 

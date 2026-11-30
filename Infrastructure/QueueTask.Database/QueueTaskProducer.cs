@@ -68,7 +68,7 @@ public sealed class QueueTaskProducer<TContext>(TContext db, IDbContextFactory<T
             Name = name,
             Status = QueueTaskStatus.Pending,
             Parameter = parameter is null ? null : JsonHelper.ObjectCloneJson(parameter),
-            PlanTime = planTime,
+            PlanTime = planTime?.ToUniversalTime(),
             CallbackName = callbackName,
             CallbackParameter = callbackParameter is null ? null : JsonHelper.ObjectCloneJson(callbackParameter),
             ParentTaskId = parentTaskId

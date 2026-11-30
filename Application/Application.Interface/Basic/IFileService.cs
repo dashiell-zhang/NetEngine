@@ -27,9 +27,9 @@ public interface IFileService
 
 
     /// <summary>
-    /// 将上传批次文件绑定到正式业务记录
+    /// 绑定本次上传的封面并软删除当前业务记录中明确移除的封面
     /// </summary>
-    Task<int> BindFilesAsync(long actorUserId, string business, string sign, long uploadKey, long businessId);
+    Task SyncCoverFilesAsync(long actorUserId, string business, long uploadKey, long businessId, IReadOnlyCollection<long> removedCoverFileIds);
 
 
     /// <summary>

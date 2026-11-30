@@ -4,6 +4,7 @@ using Application.Model.AppSetting;
 using Application.Model.Authorize;
 using Application.Model.Message;
 using Application.Service.TaskCenter;
+using Application.Service.User;
 using Common;
 using DistributedLock;
 using IdentifierGenerator;
@@ -151,14 +152,21 @@ public class AuthorizeService(DatabaseContext db, IDistributedCache distributedC
     /// <returns></returns>
     public async Task<string?> GetTokenBySMSAsync(GetTokenBySMSDto login)
     {
-        string key = "VerifyPhone_" + login.Phone;
+
+        var phone = UserPhoneBinding.RequirePhone(login.Phone);
+        string key = "VerifyPhone_" + phone;
 
         var code = await distributedCache.GetStringAsync(key);
 
-        if (string.IsNullOrEmpty(code) == false && code == login.VerifyCode)
-        {
-            var userId = await db.User.Where(t => t.Phone == login.Phone).Select(t => t.Id).FirstOrDefaultAsync();
+        if (string.IsNullOrEmpty(code) || code != login.VerifyCode)
+            throw new CustomException("短信验证码错误");
 
+        var userIds = db.User.Where(t => t.Phone == phone).Select(t => t.Id);
+        var userId = await userIds.FirstOrDefaultAsync();
+        if (userId == default)
+        {
+            await using var phoneLock = await UserPhoneBinding.LockAsync(distLock, phone);
+            userId = await userIds.FirstOrDefaultAsync();
             if (userId == default)
             {
                 //注册一个只有基本信息的账户出来
@@ -169,7 +177,7 @@ public class AuthorizeService(DatabaseContext db, IDistributedCache distributedC
                     Id = idService.GetId(),
                     Name = userName,
                     UserName = Guid.NewGuid().ToString(),
-                    Phone = login.Phone
+                    Phone = phone
                 };
                 user.Password = Convert.ToBase64String(KeyDerivation.Pbkdf2(Guid.NewGuid().ToString(), Encoding.UTF8.GetBytes(user.Id.ToString()), KeyDerivationPrf.HMACSHA256, 1000, 32));
 
@@ -179,20 +187,10 @@ public class AuthorizeService(DatabaseContext db, IDistributedCache distributedC
 
                 userId = user.Id;
             }
+        }
 
-            if (userId != default)
-            {
-                return await GetTokenByUserIdAsync(userId);
-            }
-            else
-            {
-                throw new CustomException("系统异常暂时无法登录");
-            }
-        }
-        else
-        {
-            throw new CustomException("短信验证码错误");
-        }
+        return await GetTokenByUserIdAsync(userId);
+
     }
 
 
@@ -227,45 +225,55 @@ public class AuthorizeService(DatabaseContext db, IDistributedCache distributedC
 
 
     /// <summary>
-    /// 发送短信验证手机号码所有权
+    /// 保存手机验证码后提交短信任务，入队失败时撤销本次验证码
     /// </summary>
-    /// <param name="sms"></param>
-    /// <param name="sendVerifyCode"></param>
-    /// <returns></returns>
+    /// <param name="sendVerifyCode">验证码申请</param>
+    /// <returns>短信任务已入队</returns>
     public async Task<bool> SendSMSVerifyCodeAsync(SendSMSVerifyCodeDto sendVerifyCode)
     {
-        string key = "VerifyPhone_" + sendVerifyCode.Phone;
 
-        if (await distributedCache.IsContainKeyAsync(key) == false)
-        {
-            Random ran = new();
-            string code = ran.Next(100000, 999999).ToString();
+        var phone = UserPhoneBinding.RequirePhone(sendVerifyCode.Phone);
+        string key = "VerifyPhone_" + phone;
+        var validity = TimeSpan.FromMinutes(5);
+        await using var sendLock = await distLock.LockAsync(key, validity);
 
-            Dictionary<string, string> templateParams = new()
-            {
-                { "code", code }
-            };
-
-            SendSMSDto sendSMS = new()
-            {
-                SignName = "",
-                Phone = sendVerifyCode.Phone,
-                TemplateCode = "",
-                TemplateParams = templateParams
-            };
-
-            var sendSMSTask = queueTaskService.CreateSingleAsync("MessageTask.SendSMS", sendSMS);
-
-            var setCacheTask = distributedCache.SetAsync(key, code, new TimeSpan(0, 0, 5, 0));
-
-            await Task.WhenAll(sendSMSTask, setCacheTask);
-
-            return true;
-        }
-        else
+        if (await distributedCache.GetStringAsync(key) != null)
         {
             throw new CustomException("请勿频繁获取验证码！");
         }
+
+        string code = RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
+        SendSMSDto sendSMS = new()
+        {
+            SignName = "",
+            Phone = phone,
+            TemplateCode = "",
+            TemplateParams = new() { ["code"] = code }
+        };
+
+        await distributedCache.SetStringAsync(key, code, new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = validity });
+        try
+        {
+            await queueTaskService.CreateSingleAsync("MessageTask.SendSMS", sendSMS);
+        }
+        catch (Exception enqueueError)
+        {
+            try
+            {
+                // 确认仍持有锁，避免慢请求删除后续申请的验证码
+                if (!await distLock.RenewAsync(sendLock, validity))
+                    throw new InvalidOperationException("无法确认短信发送锁仍归当前请求持有，已跳过验证码清理");
+
+                await distributedCache.RemoveAsync(key);
+            }
+            catch (Exception cleanupError)
+            {
+                throw new AggregateException("短信任务入队失败，撤销验证码时也发生错误", enqueueError, cleanupError);
+            }
+            throw;
+        }
+
+        return true;
 
     }
 

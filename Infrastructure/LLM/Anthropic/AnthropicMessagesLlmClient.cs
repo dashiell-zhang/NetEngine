@@ -69,14 +69,15 @@ public sealed class AnthropicMessagesLlmClient(HttpClient httpClient, LlmModelCo
 
         string? messageId = null;
         string model = request.Model;
-        int? inputTokens = null;
+        var inputUsage = new AnthropicUsageDto();
 
-        while (!cancellationToken.IsCancellationRequested)
+        while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var line = await reader.ReadLineAsync(cancellationToken);
             if (line == null)
             {
-                break;
+                throw new EndOfStreamException("Anthropic stream ended before message_stop.");
             }
 
             if (line.Length == 0 || !line.StartsWith("data:", StringComparison.Ordinal))
@@ -109,7 +110,7 @@ public sealed class AnthropicMessagesLlmClient(HttpClient httpClient, LlmModelCo
             {
                 messageId = dto.Message.Id;
                 model = dto.Message.Model ?? model;
-                inputTokens = dto.Message.Usage?.InputTokens;
+                inputUsage = dto.Message.Usage ?? new AnthropicUsageDto();
                 continue;
             }
 
@@ -128,6 +129,11 @@ public sealed class AnthropicMessagesLlmClient(HttpClient httpClient, LlmModelCo
 
             if (string.Equals(dto.Type, "message_delta", StringComparison.Ordinal))
             {
+                // 每项都是累计值，只覆盖本次事件明确提供的输入计数
+                inputUsage.InputTokens = dto.Usage?.InputTokens ?? inputUsage.InputTokens;
+                inputUsage.CacheReadInputTokens = dto.Usage?.CacheReadInputTokens ?? inputUsage.CacheReadInputTokens;
+                inputUsage.CacheCreationInputTokens = dto.Usage?.CacheCreationInputTokens ?? inputUsage.CacheCreationInputTokens;
+                var inputTokens = inputUsage.GetTotalInputTokens();
                 var outputTokens = dto.Usage?.OutputTokens;
                 var usage = outputTokens == null && inputTokens == null
                     ? null
@@ -306,9 +312,10 @@ public sealed class AnthropicMessagesLlmClient(HttpClient httpClient, LlmModelCo
     {
 
         var content = ExtractText(dto);
+        var inputTokens = dto.Usage?.GetTotalInputTokens();
         var usage = dto.Usage == null
             ? null
-            : new Usage(dto.Usage.InputTokens, dto.Usage.OutputTokens, dto.Usage.InputTokens + dto.Usage.OutputTokens);
+            : new Usage(inputTokens, dto.Usage.OutputTokens, inputTokens + dto.Usage.OutputTokens);
 
         return new ChatResponse(
             dto.Model ?? fallbackModel,
@@ -470,17 +477,48 @@ public sealed class AnthropicMessagesLlmClient(HttpClient httpClient, LlmModelCo
     /// </summary>
     private sealed class AnthropicUsageDto
     {
+
         /// <summary>
-        /// 输入 token 数
+        /// 未使用缓存的输入 token 数
         /// </summary>
         [JsonPropertyName("input_tokens")]
         public int? InputTokens { get; set; }
+
+
+        /// <summary>
+        /// 从提示词缓存读取的输入 token 数
+        /// </summary>
+        [JsonPropertyName("cache_read_input_tokens")]
+        public int? CacheReadInputTokens { get; set; }
+
+
+        /// <summary>
+        /// 写入提示词缓存的输入 token 数
+        /// </summary>
+        [JsonPropertyName("cache_creation_input_tokens")]
+        public int? CacheCreationInputTokens { get; set; }
+
 
         /// <summary>
         /// 输出 token 数
         /// </summary>
         [JsonPropertyName("output_tokens")]
         public int? OutputTokens { get; set; }
+
+
+        /// <summary>
+        /// 汇总平台报告的输入 token 数，缺少全部输入计数时返回空
+        /// </summary>
+        public int? GetTotalInputTokens()
+        {
+
+            if (InputTokens == null && CacheReadInputTokens == null && CacheCreationInputTokens == null)
+                return null;
+
+            return InputTokens.GetValueOrDefault() + CacheReadInputTokens.GetValueOrDefault() + CacheCreationInputTokens.GetValueOrDefault();
+
+        }
+
     }
 
 

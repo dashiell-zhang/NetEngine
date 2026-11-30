@@ -28,7 +28,9 @@ Presentation/TaskService/appsettings.Development.json
 
 读写上下文的选择、只读账号要求和多读库配置见 [数据库读写分离](DatabaseReadWriteSeparation.md)
 
-新增具体任务时，在 `Presentation/TaskService/Tasks` 中创建 `public` 类并继承 `TaskBase`。宿主通过 `AddTaskWorker<DatabaseContext>(taskTypes)` 显式选择任务类型并注册为 Scoped 服务，初始化只扫描所选类型，并发控制使用宿主默认 `IDistributedLock`。当前模板选择入口程序集中的公开、非抽象 TaskBase 子类；将任务移到独立类库时，需要调整宿主传入的类型集合，加载类库本身不会扩大消费者范围。一个 Worker 进程只允许选择一个任务库，重复选择会报错：
+新增任务时，在 `Presentation/TaskService/Tasks` 中创建直接继承 `TaskBase` 的公开非抽象顶层类，将标有 `[ScheduleTask]` 或 `[QueueTask]` 的公开方法声明在该类中。任务特性标错位置会产生编译错误 `TaskDeclaration001`。公开非抽象顶层任务类间接继承 `TaskBase` 会产生编译错误 `TaskDeclaration002`，即使子类没有声明新的任务方法也会报错。
+
+宿主通过 `AddTaskWorker<DatabaseContext>(taskTypes)` 显式选择任务类型并注册为 Scoped 服务，初始化只扫描所选类型，并发控制使用宿主默认 `IDistributedLock`。当前模板选择入口程序集中的公开、非抽象 TaskBase 子类；将任务移到独立类库时，需要调整宿主传入的类型集合，加载类库本身不会扩大消费者范围。一个 Worker 进程只允许选择一个任务库，重复选择会报错：
 
 ```csharp
 public class ProductTask(IProductService productService) : TaskBase
@@ -37,6 +39,8 @@ public class ProductTask(IProductService productService) : TaskBase
 ```
 
 任务类通过 `Application.Interface` 中的应用接口注入业务服务，同时可以注入所需的任务框架能力。`MessageTask` 通过 `IMessageService` 发送邮件、通过 `ISmsService` 发送短信；实现类由生成器注册到相应接口。业务逻辑与业务编排仍放在 Application 层，任务方法主要负责参数传递和触发应用用例
+
+`MessageTask.SendSMS` 成功表示短信平台已受理请求。自定义 `ISMS` 实现应在平台受理后完成返回的 `Task`，在请求异常或平台拒绝时抛出异常，由队列按现有策略重试
 
 TaskService 不读取当前 HTTP 用户上下文。任务代表某个用户继续执行时，应由 WebAPI 入队端从可信认证上下文取得 `actorUserId`，写入任务参数并继续传给 Application Service；真正的系统任务调用允许系统身份的方法时传入 `null`，不要使用 `0` 伪造用户身份
 
@@ -54,9 +58,9 @@ public async Task SyncAsync()
 
 | 参数 | 说明 |
 |---|---|
-| `Name` | 本业务模块内唯一的定时任务名称，建议使用 `领域.动作` |
+| `Name` | 建议使用 `领域.动作`。名称在同一业务模块的带参和无参定时任务中必须唯一，重名时 Worker 初始化会报错并列出两个冲突的方法 |
 | `Cron` | 包含秒的 Cron 表达式 |
-| `SkipIfRunning` | 上一次执行未结束时是否跳过本次触发 |
+| `SkipIfRunning` | 设为 `true` 时，上一次执行尚未结束就跳过本次触发，随后按下一个 Cron 触发点调度 |
 
 不要使用 `async void`，异步任务使用 `Task`
 
@@ -80,6 +84,8 @@ Cron 使用 6 个必填字段和 1 个可选年份字段：
 
 “日”和“星期”不能同时指定具体规则，其中一个应使用 `?`。触发时间按 TaskService 所在机器的本地时区计算，因此部署时应确认服务器时区
 
+在“日”字段使用 `nW` 可选择当月最接近第 n 日的周一至周五。若当月没有第 n 日，则以月末为基准，调整后的日期始终在当月。例如 `0 0 9 31W MAR ?` 在每年 3 月的最后一个工作日 09:00 触发
+
 ### 声明带参数任务
 
 任务方法可以声明一个参数：
@@ -92,7 +98,9 @@ public Task SyncByTenantAsync(TenantTaskParameter parameter)
 }
 ```
 
-带参数任务不会仅凭特性创建一个可执行实例。配置同步服务运行时会在 `TaskSetting` 中维护一条 `Parameter = "__args_default__"` 的模板记录，实际执行实例需要通过后台管理功能或 `POST /Operations/CreateScheduleTask` 新建。创建接口要求该任务名称已存在于配置表中，同步服务的启动条件见下文“非 Debug 模式”
+配置同步服务会为带参任务创建模板，启动条件见下文“非 Debug 模式”。模板同步后，即可在管理后台创建可执行的任务实例
+
+在后台“定时任务配置”中，点击“带参模板”行的“新增带参任务”会预选该任务。填写实例参数、设置启用状态并保存即可创建实例。Cron 留空时使用任务特性声明的默认值
 
 每条实例记录需要：
 
@@ -120,7 +128,7 @@ public Task SendEmailAsync(SendEmailDto parameter)
 | 参数 | 说明 |
 |---|---|
 | `Name` | 本业务模块内唯一的队列名称，生产者入队时必须完全一致 |
-| `Semaphore` | 该任务在所有 TaskService 实例上的允许并发数，默认 `1`，必须大于 `0` |
+| `Semaphore` | 该任务在所有 TaskService 实例上的允许并发数，默认 `1`。特性中设置为零或负数时，Worker 初始化会报错，提示任务名、方法和配置值 |
 
 任务方法应当无参数或只有一个可 JSON 序列化的参数，返回类型使用 `void`、`Task` 或 `Task<T>`，不要使用 `async void`
 
@@ -156,7 +164,7 @@ await transaction.CommitAsync();
 
 `Create` 要求当前 `DatabaseContext` 已经开启显式事务，否则会抛出异常
 
-`planTime` 使用 `DateTimeOffset`，为空表示尽快执行；业务层的入队服务不接受早于当前时间的计划时间
+`planTime` 使用 `DateTimeOffset`，可直接传入带时区偏移的时间，入队时按同一时刻转为 UTC 保存。留空表示尽快执行，早于当前时刻的计划时间会被拒绝
 
 ### 回调任务
 
@@ -171,7 +179,7 @@ long taskId = await queueTaskService.CreateSingleAsync(
 
 ```
 
-当主任务成功且没有未完成子任务时，系统写入回调队列记录。如果未显式提供 `callbackParameter`，并且主任务有返回值，系统会把返回值序列化后作为回调参数
+当主任务成功且没有未完成子任务时，系统写入回调队列记录。若省略 `callbackParameter` 且主任务返回非空值，系统会按普通入队参数的 JSON 规则序列化该值。回调方法的参数类型应能直接反序列化该结果
 
 回调名称也必须对应一个 `[QueueTask]` 方法，并且该任务已经启用
 
@@ -213,6 +221,8 @@ Debug 模式下，管理端的配置变更通知和周期同步均不会改变�
 - 定时任务可从数据库覆盖 `Cron`
 - `IsEnable` 决定任务是否执行
 
+定时任务首次被扫描为启用时，从当前时间计算下一个 Cron 触发点。例如每分钟整点运行的任务在 09:59:58 首次被扫描为启用，下一个触发点就是 10:00:00
+
 通过管理后台或 Admin.WebAPI 的 `Operations` 接口修改配置、新建带参定时任务实例后，Admin.WebAPI 发布无参数事件 `TaskSetting.Changed`。接口返回成功表示配置已保存。收到通知的 TaskService 实例会重新读取各自绑定的任务库，并应用本实例的任务配置。连续通知可以合并，同步期间收到的通知会触发下一轮同步
 
 自定义任务宿主应先调用 `AddTaskWorker<TContext>(taskTypes)`，再调用 `AddRedisEventBus` 或 `AddDatabaseEventBus`，以便 EventBus 发现配置变更监听。宿主与 Admin.WebAPI 需要使用相同的事件后端、存储目标和 `Scope` 才能互通。参见 [EventBus 配置](EventBus.md#1-确认配置)
@@ -245,7 +255,7 @@ PostgreSQL 分区维护由 Repository.Core 的显式后台服务负责，不属�
 - 实际领取还受计划时间、并发名额和扫描时机影响；已过期的 `Running` 租约按恢复分支处理，不等待上述退避间隔
 - 第三次执行异常被执行器捕获并成功保存状态后，标记为 `Failed`
 - 第三次执行期间进程退出或无法收尾，租约到期后由该任务的后续扫描标记为 `Failed`，不再自动执行第四次；任务类型需仍由启用的 Worker 扫描，关闭的任务可通过管理端人工处理
-- 可通过管理后台或 `POST /Operations/RetryQueueTask` 手工重试未成功任务；有效执行租约内拒绝重置，避免与正在执行的任务竞争
+- 可在管理后台手工重试未成功的任务。任务仍持有有效执行租约时，须等租约结束后再重试
 
 队列消费可能因租约恢复、进程终止或外部故障发生再次执行，任务实现应尽量保持幂等。不要只依赖“正常情况下执行一次”来保证数据正确性
 
@@ -259,7 +269,7 @@ Redis 并发锁失效时，已经开始的业务仍继续执行，数据库租�
 
 ## 新增任务检查清单
 
-- 任务类是否位于 TaskService 宿主可加载范围、声明为 `public` 并继承 `TaskBase`
+- 任务类是否位于 TaskService 宿主可加载范围、声明为 `public` 并直接继承 `TaskBase`
 - `Name` 是否在本业务模块的同类任务定义中唯一，生产者和消费者是否完全一致
 - 是否避免了 `async void` 和多个方法参数
 - 参数是否可以从入队 JSON 或 `TaskSetting.Parameter` 正确反序列化

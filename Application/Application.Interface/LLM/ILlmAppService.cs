@@ -36,6 +36,6 @@ public interface ILlmAppService
     /// <summary>
     /// 调用测试（不依赖数据库保存）
     /// </summary>
-    Task<TestLlmAppResultDto> TestLlmAppAsync(long actorUserId, TestLlmAppRequestDto request, CancellationToken cancellationToken = default);
+    Task<TestLlmAppResultDto> TestLlmAppAsync(TestLlmAppRequestDto request, CancellationToken cancellationToken = default);
 
 }

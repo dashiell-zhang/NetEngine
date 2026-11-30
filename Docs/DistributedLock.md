@@ -107,7 +107,7 @@ await using var lockHandle = await distributedLock.TryLockAsync(
     cancellationToken: cancellationToken);
 ```
 
-所有使用同一逻辑键的调用方应使用相同的 `semaphore`，否则并发语义会变得难以判断
+同一逻辑键的调用方应使用相同的 `semaphore`。Redis 锁和进程内锁都按每次申请传入的上限判断是否还有名额。调低上限后，已有租约可以续期。使用新上限的申请要等持有者总数低于该上限才能成功
 
 ## 长任务续期
 
@@ -120,7 +120,7 @@ var renewed = await distributedLock.RenewAsync(
     cancellationToken);
 ```
 
-返回 `false` 表示句柄已释放、锁所有权已经丢失，或该句柄不属于当前锁实现。长任务通常需要后台循环续期，并在业务结束时停止续期循环
+只有租约仍然有效时才能续期。租约到期、句柄已释放或句柄类型与当前锁实现不匹配时，`RenewAsync` 返回 `false`。进程内锁归还名额时会唤醒等待同一键的调用重新竞争，原有的等待期限和取消令牌仍然生效。长任务通常需要后台循环续期，并在业务结束时停止续期循环
 
 `ConcurrencyLimit`、`Cacheable` 代理行为和 TaskService 队列执行器已经包含自动续期逻辑，使用这些能力时不需要再手写续期。HTTP 层的 `QueueLimitFilter` 和 `CacheDataFilter` 不会自动续期，不能混用这两组能力的租约预期
 
@@ -137,7 +137,9 @@ var renewed = await distributedLock.RenewAsync(
 - 不要缓存或复用已经释放的锁句柄
 - 释放失败会记录日志，但不应覆盖已经得到的业务结果
 
-Redis 实现不会直接使用原始业务键，而是基于逻辑键摘要和信号量槽位生成物理键。业务代码仍应使用稳定、可读且带业务命名空间的逻辑键，例如 `order:123` 或 `user:sync:456`
+业务代码应使用稳定、可读且带业务命名空间的逻辑键，例如 `order:123` 或 `user:sync:456`
+
+多个操作需要保护同一资源时，使用同一个 `IDistributedLock` 锁键。取得锁后再用 EF Core 查询当前状态并执行写入，涉及事务时持锁至提交或回滚
 
 ## 与 AutoProxy 的关系
 

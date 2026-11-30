@@ -139,7 +139,7 @@ public sealed partial class QueueTaskStore<TContext>(IDbContextFactory<TContext>
         task.LeaseExpireTime = null;
         if (task.CallbackName is not null && task.CallbackParameter is null && !isReturnVoid && returnObject is not null)
         {
-            task.CallbackParameter = JsonHelper.ObjectToJson(returnObject);
+            task.CallbackParameter = JsonHelper.ObjectCloneJson(returnObject);
         }
 
         await CompleteSubtreeAsync(db, task, null, cancellationToken);

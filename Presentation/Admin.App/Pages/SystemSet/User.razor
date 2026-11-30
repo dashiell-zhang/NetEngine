@@ -154,7 +154,7 @@
                             <div class="system-user-drawer__role-grid">
                                 @foreach (var item in roleList)
                                 {
-                                    <label class="system-user-drawer__role-card">
+                                    <label class="system-user-drawer__role-card" @key="item.Id">
                                         <Checkbox Label="@item.Id.ToString()">@item.Name</Checkbox>
                                     </label>
                                 }
@@ -323,37 +323,23 @@
         saveLoading = true;
         try
         {
-            if (userId == default)
+            var isNew = userId == default;
+            var url = isNew ? "User/CreateUser" : $"User/UpdateUser?userId={userId}";
+            using var httpResponse = await Http.PostAsJsonAsync(url, editUser, JsonHelper.SerializeOpts);
+            if (httpResponse.IsSuccessStatusCode)
             {
-                using var httpResponse = await Http.PostAsJsonAsync<EditUserDto>("User/CreateUser", editUser, JsonHelper.SerializeOpts);
-                if (httpResponse.IsSuccessStatusCode)
-                {
-                    Message.Success("添加成功");
-                    isShowEditUser = false;
-                }
-                else if ((int)httpResponse.StatusCode != 400)
-                {
-                    Message.Error("添加失败");
-                }
+                Message.Success(isNew ? "添加成功" : "编辑成功");
+                isShowEditUser = false;
+                await GetUserListAsync();
+            }
+            else if (httpResponse.StatusCode == System.Net.HttpStatusCode.BadRequest)
+            {
+                await GetRoleSelectAsync();
+                editUser.RoleIds = editUser.RoleIds.Intersect(roleList.Select(role => role.Id.ToString())).ToArray();
             }
             else
             {
-                using var httpResponse = await Http.PostAsJsonAsync<EditUserDto>("User/UpdateUser?userId=" + userId, editUser, JsonHelper.SerializeOpts);
-                if (httpResponse.IsSuccessStatusCode)
-                {
-                    Message.Success("编辑成功");
-
-                    isShowEditUser = false;
-                }
-                else if ((int)httpResponse.StatusCode != 400)
-                {
-                    Message.Error("编辑失败");
-                }
-            }
-
-            if (!isShowEditUser)
-            {
-                await GetUserListAsync();
+                Message.Error(isNew ? "添加失败" : "编辑失败");
             }
         }
         catch (HttpRequestException)

@@ -101,12 +101,13 @@ public abstract class OpenAiCompatibleLlmClient<TSetting>(HttpClient httpClient,
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream, Encoding.UTF8);
 
-        while (!cancellationToken.IsCancellationRequested)
+        while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var line = await reader.ReadLineAsync(cancellationToken);
             if (line == null)
             {
-                break;
+                throw new EndOfStreamException($"{ProviderName} stream ended before [DONE].");
             }
 
             if (line.Length == 0)
@@ -189,7 +190,7 @@ public abstract class OpenAiCompatibleLlmClient<TSetting>(HttpClient httpClient,
         {
             foreach (var kv in request.ExtraBody)
             {
-                if (string.IsNullOrWhiteSpace(kv.Key))
+                if (string.IsNullOrWhiteSpace(kv.Key) || (!stream && kv.Key == "stream_options"))
                 {
                     continue;
                 }
@@ -215,7 +216,7 @@ public abstract class OpenAiCompatibleLlmClient<TSetting>(HttpClient httpClient,
     {
         var choices = dto.Choices?.Select(c => new ChatChoice(
             c.Index,
-            new ChatMessage(RoleFromString(c.Message?.Role), c.Message?.Content ?? string.Empty),
+            new ChatMessage(RoleFromString(c.Message?.Role), c.Message?.GetText() ?? string.Empty),
             c.FinishReason
         )).ToList() ?? [];
 
@@ -239,7 +240,7 @@ public abstract class OpenAiCompatibleLlmClient<TSetting>(HttpClient httpClient,
     {
         var choices = dto.Choices?.Select(c => new ChatStreamChoiceDelta(
             c.Index,
-            new ChatStreamDelta(RoleFromStringNullable(c.Delta?.Role), c.Delta?.Content),
+            new ChatStreamDelta(RoleFromStringNullable(c.Delta?.Role), c.Delta?.GetText()),
             c.FinishReason
         )).ToList() ?? [];
 
@@ -339,21 +340,36 @@ public abstract class OpenAiCompatibleLlmClient<TSetting>(HttpClient httpClient,
 
 
     /// <summary>
-    /// OpenAI 兼容响应中单条消息对象的数据结构
+    /// OpenAI 兼容响应中的助手消息或流式增量
     /// </summary>
     private sealed class ChatMessageDto
     {
         /// <summary>
-        /// 角色字段 例如 system user assistant tool
+        /// 消息角色，流式增量可以省略
         /// </summary>
         [JsonPropertyName("role")]
-        public string Role { get; set; } = string.Empty;
+        public string? Role { get; set; }
+
 
         /// <summary>
         /// 文本内容
         /// </summary>
         [JsonPropertyName("content")]
-        public string Content { get; set; } = string.Empty;
+        public string? Content { get; set; }
+
+
+        /// <summary>
+        /// 模型返回的拒绝说明
+        /// </summary>
+        [JsonPropertyName("refusal")]
+        public string? Refusal { get; set; }
+
+
+        /// <summary>
+        /// 合并同一候选的正文和拒绝说明
+        /// </summary>
+        public string? GetText() => string.IsNullOrEmpty(Refusal) ? Content : string.Concat(Content, Refusal);
+
     }
 
 
@@ -468,32 +484,13 @@ public abstract class OpenAiCompatibleLlmClient<TSetting>(HttpClient httpClient,
         /// 增量内容
         /// </summary>
         [JsonPropertyName("delta")]
-        public ChatStreamDeltaDto? Delta { get; set; }
+        public ChatMessageDto? Delta { get; set; }
 
         /// <summary>
         /// 结束原因
         /// </summary>
         [JsonPropertyName("finish_reason")]
         public string? FinishReason { get; set; }
-    }
-
-
-    /// <summary>
-    /// OpenAI 兼容流式响应的 delta 对象结构
-    /// </summary>
-    private sealed class ChatStreamDeltaDto
-    {
-        /// <summary>
-        /// 角色字段 部分实现仅在首个 chunk 提供
-        /// </summary>
-        [JsonPropertyName("role")]
-        public string? Role { get; set; }
-
-        /// <summary>
-        /// 文本内容增量
-        /// </summary>
-        [JsonPropertyName("content")]
-        public string? Content { get; set; }
     }
 
 

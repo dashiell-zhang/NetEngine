@@ -93,7 +93,7 @@
 }
 
 
-<Modal Title='@(articleId == default ? "新增文章" : "编辑文章")' Width="1520" MaxBodyHeight="@("calc(100vh - 150px)")" Visible="@isShowEditArticle" Class="article-editor-modal admin-content-editor-modal" Centered="true" Maximizable="true" OnCancel="CloseArticleEditorAsync" Footer="@editFooter">
+<Modal Title='@(editingArticle is null ? "新增文章" : "编辑文章")' Width="1520" MaxBodyHeight="@("calc(100vh - 150px)")" Visible="@isShowEditArticle" Class="article-editor-modal admin-content-editor-modal" Centered="true" Maximizable="true" OnCancel="CloseArticleEditorAsync" Footer="@editFooter">
 
     <div class="article-editor admin-content-editor">
     <Form @ref="@_editArticleForm" Model="@editArticle" Layout="@FormLayout.Vertical" Class="ueditorBody article-editor__form admin-content-editor__form admin-form">
@@ -337,7 +337,7 @@
 
     bool isShowEditArticle = false;
     EditArticleDto editArticle = new();
-    long articleId;
+    ArticleDto? editingArticle;
 
 
     /// <summary>
@@ -366,12 +366,11 @@
         }
 
         fileList = new();
-        articleId = default;
+        editingArticle = article;
         uploadKey = await Http.GetFromJsonAsync<long>("Base/GetSnowflakeId", JsonHelper.DeserializeOpts);
 
         if (article != null)
         {
-            articleId = article.Id;
             editArticle.CategoryId = article.CategoryId.ToString();
 
             editArticle.Title = article.Title;
@@ -451,34 +450,25 @@
             saveLoading = true;
             try
             {
-                if (articleId == default)
-                {
-                    using var httpResponse = await Http.PostAsJsonAsync<EditArticleDto>("Article/CreateArticle?uploadKey=" + uploadKey, editArticle, JsonHelper.SerializeOpts);
+                var isNew = editingArticle is null;
+                var url = editingArticle is null
+                    ? $"Article/CreateArticle?uploadKey={uploadKey}"
+                    : $"Article/UpdateArticle?articleId={editingArticle.Id}&uploadKey={uploadKey}";
+                using var httpResponse = await Http.PostAsJsonAsync(url, editArticle, JsonHelper.SerializeOpts);
 
-                    if (httpResponse.IsSuccessStatusCode)
-                    {
-                        Message.Success("添加成功");
-                        await CloseArticleEditorAsync();
-                        await GetArticleListAsync();
-                    }
-                    else if ((int)httpResponse.StatusCode != 400)
-                    {
-                        Message.Error("添加失败");
-                    }
+                if (httpResponse.IsSuccessStatusCode)
+                {
+                    Message.Success(isNew ? "添加成功" : "编辑成功");
+                    await CloseArticleEditorAsync();
+                    await GetArticleListAsync();
+                }
+                else if (httpResponse.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                {
+                    await GetCategorySelectListAsync();
                 }
                 else
                 {
-                    using var httpResponse = await Http.PostAsJsonAsync<EditArticleDto>("Article/UpdateArticle?articleId=" + articleId + "&uploadKey=" + uploadKey, editArticle, JsonHelper.SerializeOpts);
-                    if (httpResponse.IsSuccessStatusCode)
-                    {
-                        Message.Success("编辑成功");
-                        await CloseArticleEditorAsync();
-                        await GetArticleListAsync();
-                    }
-                    else if ((int)httpResponse.StatusCode != 400)
-                    {
-                        Message.Error("编辑失败");
-                    }
+                    Message.Error(isNew ? "添加失败" : "编辑失败");
                 }
             }
             catch (HttpRequestException)
@@ -544,8 +534,21 @@
         previewImgUrl = file.Url;
     }
 
+
+    /// <summary>
+    /// 暂存已保存封面的移除操作，临时上传的封面可直接删除
+    /// </summary>
     async Task<bool> DeleteImgAsync(UploadFileItem file)
     {
+
+        var savedCover = editingArticle?.CoverImageList?.FirstOrDefault(cover => cover.Id.ToString() == file.Id);
+        if (savedCover != null)
+        {
+            editArticle.RemovedCoverFileIds.Add(savedCover.Id);
+            fileList.Remove(file);
+            return true;
+        }
+
         try
         {
             using var httpResponse = await Http.DeleteAsync("File/DeleteFile?id=" + file.Id);
@@ -572,6 +575,7 @@
         }
 
         return false;
+
     }
 
 }

@@ -16,22 +16,22 @@ public class LlmConversationManageService(ReadDatabaseContext readDb) : ILlmConv
 {
 
     /// <summary>
-    /// 获取 LLM 调用日志列表
+    /// 分页查询会话记录，包含已删除应用的历史调用
     /// </summary>
     public async Task<PageListDto<LlmConversationDto>> GetLlmConversationListAsync(LlmConversationPageRequestDto request)
     {
 
         PageListDto<LlmConversationDto> result = new();
 
-        var query = readDb.LlmConversation
-            .AsQueryable();
+        // 历史记录需要读取已软删除应用的名称和 Code，会话自身仍按软删除状态过滤
+        var query = readDb.LlmConversation.IgnoreQueryFilters().Where(t => t.DeleteTime == null);
 
         if (!string.IsNullOrWhiteSpace(request.Keyword))
         {
             var keyword = request.Keyword.Trim();
 
             query = query.Where(t =>
-                (t.LlmApp != null && (t.LlmApp.Code.Contains(keyword) || t.LlmApp.Name.Contains(keyword))) ||
+                t.LlmApp.Code.Contains(keyword) || t.LlmApp.Name.Contains(keyword) ||
                 (t.SystemContent != null && t.SystemContent.Contains(keyword)) ||
                 (t.UserContent != null && t.UserContent.Contains(keyword)) ||
                 (t.AssistantContent != null && t.AssistantContent.Contains(keyword)));
@@ -70,7 +70,7 @@ public class LlmConversationManageService(ReadDatabaseContext readDb) : ILlmConv
                     LlmAppCode = t.LlmApp.Code,
                     LlmAppName = t.LlmApp.Name,
                     CreateUserId = t.CreateUserId,
-                    CreateUserName = t.CreateUser == null ? null : t.CreateUser.Name,
+                    CreateUserName = t.CreateUser != null && t.CreateUser.DeleteTime == null ? t.CreateUser.Name : null,
                     CreateTime = t.CreateTime,
                     SystemContent = t.SystemContent,
                     UserContent = t.UserContent,
@@ -82,5 +82,6 @@ public class LlmConversationManageService(ReadDatabaseContext readDb) : ILlmConv
         }
 
         return result;
+
     }
 }

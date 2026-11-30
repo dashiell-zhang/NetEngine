@@ -1,6 +1,8 @@
 @page "/operations/llmapp"
 @implements IDisposable
+@using Application.Model.LLM
 @using Application.Model.LLM.Decision
+@using System.Text.Json
 @using System.Text.Json.Nodes
 @using Application.Model.LLM.LlmApp
 @using Application.Model.LLM.LlmModel
@@ -194,6 +196,10 @@
                                             }
                                         </label>
                                         <Input Id="@($"llm-test-param-{p.Key}")" @bind-Value="@paramItem.Value" @bind-Value:after="ResetTest" />
+                                        @if (!p.IsRequired)
+                                        {
+                                            <Checkbox @bind-Value="paramItem.SendEmptyString" @bind-Value:after="ResetTest">留空时传空字符串</Checkbox>
+                                        }
                                     </div>
                                 }
                             }
@@ -257,6 +263,12 @@
 
 
 @code {
+
+    /// <summary>
+    /// 调用测试专用的 HTTP 客户端，为后端模型请求预留等待时间
+    /// </summary>
+    [Inject(Key = "LlmAppTest")]
+    private HttpClient TestClient { get; set; } = default!;
 
     List<string> functionList = new();
 
@@ -474,9 +486,8 @@
         {
             try
             {
-                var parameters = PlaceholderInfos.ToDictionary(p => p.Key, p => GetOrCreateTestParamItem(p.Key).Value, StringComparer.OrdinalIgnoreCase);
                 var root = LlmDecisionTemplate.Parse(editLlmApp.PromptTemplate, out _);
-                LlmDecisionTemplate.Render(root, parameters);
+                LlmDecisionTemplate.Render(root, BuildTestParameters());
                 root.Insert(0, "model", SelectedModelId);
                 return root.ToJsonString(LlmDecisionTemplate.DisplayOptions);
             }
@@ -505,7 +516,7 @@
                     return;
                 }
 
-                foreach (System.Text.RegularExpressions.Match m in LlmDecisionTemplate.PlaceholderPattern().Matches(template))
+                foreach (System.Text.RegularExpressions.Match m in LlmTemplateParameters.PlaceholderPattern().Matches(template))
                 {
                     var key = m.Groups["key"].Value?.Trim();
                     var isRequired = m.Groups["required"].Success;
@@ -556,6 +567,25 @@
             return list;
         }
     }
+
+    /// <summary>
+    /// 为请求预览和调用测试收集参数，默认省略留空的可选参数
+    /// </summary>
+    Dictionary<string, string> BuildTestParameters()
+    {
+
+        Dictionary<string, string> parameters = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var placeholder in PlaceholderInfos)
+        {
+            var item = GetOrCreateTestParamItem(placeholder.Key);
+            if (placeholder.IsRequired || item.SendEmptyString || !string.IsNullOrEmpty(item.Value))
+                parameters.Add(placeholder.Key, item.Value ?? string.Empty);
+        }
+
+        return parameters;
+
+    }
+
 
     TestParamItem GetOrCreateTestParamItem(string key)
     {
@@ -700,6 +730,16 @@
 
         ResetTest();
 
+        if (!IsDecision)
+        {
+            var placeholders = LlmTemplateParameters.Read([editLlmApp.SystemPromptTemplate, editLlmApp.PromptTemplate]);
+            if (LlmTemplateParameters.FindNameConflict(placeholders.Keys) is string error)
+            {
+                Message.Error(error);
+                return;
+            }
+        }
+
         var missing = PlaceholderInfos
             .Where(t => t.IsRequired)
             .Where(t => string.IsNullOrWhiteSpace(GetOrCreateTestParamItem(t.Key).Value))
@@ -712,14 +752,19 @@
             return;
         }
 
-        Dictionary<string, System.Text.Json.Nodes.JsonNode>? extraBody;
+        JsonElement? extraBody;
         try
         {
-            extraBody = ParseExtraBody(editLlmApp.ExtraBodyJson);
+            extraBody = string.IsNullOrWhiteSpace(editLlmApp.ExtraBodyJson) ? null : JsonElement.Parse(editLlmApp.ExtraBodyJson);
+            if (extraBody is { ValueKind: not JsonValueKind.Object })
+            {
+                Message.Error("ExtraBodyJson 必须是 JSON 对象");
+                return;
+            }
         }
-        catch (Exception ex)
+        catch (JsonException)
         {
-            Message.Error(ex.Message);
+            Message.Error("ExtraBodyJson 不是合法的 JSON");
             return;
         }
 
@@ -729,14 +774,14 @@
             SystemPromptTemplate = editLlmApp.SystemPromptTemplate,
             PromptTemplate = editLlmApp.PromptTemplate ?? string.Empty,
             ExtraBody = extraBody,
-            Parameters = PlaceholderInfos.ToDictionary(k => k.Key, k => GetOrCreateTestParamItem(k.Key).Value, StringComparer.OrdinalIgnoreCase)
+            Parameters = BuildTestParameters()
         };
 
         using var test = new CancellationTokenSource();
         activeTest = test;
         try
         {
-            using var httpResponse = await Http.PostAsJsonAsync("Operations/TestLlmApp", req, JsonHelper.SerializeOpts, test.Token);
+            using var httpResponse = await TestClient.PostAsJsonAsync("Operations/TestLlmApp", req, JsonHelper.SerializeOpts, test.Token);
 
             if (httpResponse.IsSuccessStatusCode)
             {
@@ -748,12 +793,19 @@
             }
             else if (activeTest == test && (int)httpResponse.StatusCode != 400)
             {
-                Message.Error("调用失败");
+                Message.Error(httpResponse.StatusCode == System.Net.HttpStatusCode.GatewayTimeout ? "模型调用超时，请重试" : "调用失败");
             }
         }
         catch (OperationCanceledException) when (test.IsCancellationRequested)
         {
             // 草稿已切换或关闭
+        }
+        catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException)
+        {
+            if (activeTest == test)
+            {
+                Message.Error("模型调用超时，请重试");
+            }
         }
         catch (HttpRequestException)
         {
@@ -784,44 +836,24 @@
         }
     }
 
+    /// <summary>
+    /// 保存草稿中单个测试参数的输入状态
+    /// </summary>
     class TestParamItem
     {
+
         public string Key { get; set; } = string.Empty;
+
+
         public string Value { get; set; } = string.Empty;
+
+
+        /// <summary>
+        /// 可选参数留空时是否显式传入空字符串
+        /// </summary>
+        public bool SendEmptyString { get; set; }
+
     }
-
-    static Dictionary<string, System.Text.Json.Nodes.JsonNode>? ParseExtraBody(string? extraBodyJson)
-    {
-        if (string.IsNullOrWhiteSpace(extraBodyJson))
-        {
-            return null;
-        }
-
-        try
-        {
-            var node = System.Text.Json.Nodes.JsonNode.Parse(extraBodyJson);
-            if (node is not System.Text.Json.Nodes.JsonObject obj)
-            {
-                throw new Exception("not object");
-            }
-
-            Dictionary<string, System.Text.Json.Nodes.JsonNode> dict = new(StringComparer.Ordinal);
-            foreach (var kv in obj)
-            {
-                if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
-                {
-                    dict[kv.Key] = kv.Value;
-                }
-            }
-
-            return dict.Count == 0 ? null : dict;
-        }
-        catch
-        {
-            throw new Exception("ExtraBodyJson 不是合法的 JSON 对象");
-        }
-    }
-
 
     async Task DeleteLlmAppAsync(long id)
     {

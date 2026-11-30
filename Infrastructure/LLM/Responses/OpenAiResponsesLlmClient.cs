@@ -43,6 +43,16 @@ public sealed class OpenAiResponsesLlmClient(HttpClient httpClient, LlmModelConf
             throw new InvalidOperationException("OpenAI Responses response is empty.");
         }
 
+        if (dto.Status == "failed")
+        {
+            throw FailedResponseException(dto.Error?.Message, dto.Error?.Code);
+        }
+
+        if (dto.Status == "incomplete")
+        {
+            throw IncompleteResponseException(dto.IncompleteDetails?.Reason);
+        }
+
         return Map(dto, request.Model);
     }
 
@@ -68,13 +78,16 @@ public sealed class OpenAiResponsesLlmClient(HttpClient httpClient, LlmModelConf
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream, Encoding.UTF8);
+        var responseModel = request.Model;
+        string? responseId = null;
 
-        while (!cancellationToken.IsCancellationRequested)
+        while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var line = await reader.ReadLineAsync(cancellationToken);
             if (line == null)
             {
-                break;
+                throw new EndOfStreamException("OpenAI Responses stream ended before response.completed or [DONE].");
             }
 
             if (line.Length == 0 || !line.StartsWith("data:", StringComparison.Ordinal))
@@ -108,10 +121,23 @@ public sealed class OpenAiResponsesLlmClient(HttpClient httpClient, LlmModelConf
                 throw new InvalidOperationException("OpenAI Responses stream returned an empty JSON payload.");
             }
 
-            var chunk = MapStreamEvent(dto, request.Model);
+            if (dto.Type == "response.created")
+            {
+                responseModel = dto.Response?.Model ?? responseModel;
+                responseId = dto.Response?.Id ?? responseId;
+                continue;
+            }
+
+            var chunk = MapStreamEvent(dto, responseModel, responseId);
             if (chunk != null)
             {
                 yield return chunk;
+            }
+
+            if (dto.Type == "response.completed")
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield break;
             }
         }
 
@@ -230,18 +256,18 @@ public sealed class OpenAiResponsesLlmClient(HttpClient httpClient, LlmModelConf
 
 
     /// <summary>
-    /// 将 Responses 流式事件映射为统一流式分片
+    /// 使用当前响应的模型名和标识将流式事件映射为统一分片
     /// </summary>
-    private static ChatStreamChunk? MapStreamEvent(ResponseStreamEventDto dto, string fallbackModel)
+    private static ChatStreamChunk? MapStreamEvent(ResponseStreamEventDto dto, string responseModel, string? responseId)
     {
 
-        if (string.Equals(dto.Type, "response.output_text.delta", StringComparison.Ordinal))
+        if (dto.Type is "response.output_text.delta" or "response.refusal.delta")
         {
             return new ChatStreamChunk(
-                fallbackModel,
+                responseModel,
                 [new ChatStreamChoiceDelta(0, new ChatStreamDelta(ChatRole.Assistant, dto.Delta), null)],
                 null,
-                dto.ResponseId);
+                dto.ResponseId ?? responseId);
         }
 
         if (string.Equals(dto.Type, "response.completed", StringComparison.Ordinal))
@@ -256,31 +282,22 @@ public sealed class OpenAiResponsesLlmClient(HttpClient httpClient, LlmModelConf
                 : new Usage(dto.Response.Usage.InputTokens, dto.Response.Usage.OutputTokens, dto.Response.Usage.TotalTokens);
 
             return new ChatStreamChunk(
-                dto.Response.Model ?? fallbackModel,
+                dto.Response.Model ?? responseModel,
                 [new ChatStreamChoiceDelta(0, new ChatStreamDelta(null, null), dto.Response.Status)],
                 usage,
-                dto.Response.Id);
+                dto.Response.Id ?? responseId);
         }
 
         if (string.Equals(dto.Type, "response.failed", StringComparison.Ordinal))
         {
-            var message = dto.Response?.Error?.Message ?? dto.Error?.Message ?? dto.Message ?? "OpenAI Responses response failed.";
+            var message = dto.Response?.Error?.Message ?? dto.Error?.Message ?? dto.Message;
             var code = dto.Response?.Error?.Code ?? dto.Error?.Code ?? dto.Code;
-            if (!string.IsNullOrWhiteSpace(code))
-            {
-                message += $" ({code})";
-            }
-
-            throw new InvalidOperationException(message);
+            throw FailedResponseException(message, code);
         }
 
         if (string.Equals(dto.Type, "response.incomplete", StringComparison.Ordinal))
         {
-            var reason = dto.Response?.IncompleteDetails?.Reason;
-            var message = string.IsNullOrWhiteSpace(reason)
-                ? "OpenAI Responses response is incomplete."
-                : $"OpenAI Responses response is incomplete: {reason}";
-            throw new InvalidOperationException(message);
+            throw IncompleteResponseException(dto.Response?.IncompleteDetails?.Reason);
         }
 
         if (string.Equals(dto.Type, "error", StringComparison.Ordinal))
@@ -301,17 +318,34 @@ public sealed class OpenAiResponsesLlmClient(HttpClient httpClient, LlmModelConf
 
 
     /// <summary>
-    /// 提取 Responses 输出文本
+    /// 为失败的响应创建异常并保留平台错误消息和错误码
+    /// </summary>
+    private static InvalidOperationException FailedResponseException(string? message, string? code)
+    {
+
+        if (string.IsNullOrWhiteSpace(message))
+            message = "OpenAI Responses response failed.";
+
+        return new InvalidOperationException(string.IsNullOrWhiteSpace(code) ? message : $"{message} ({code})");
+
+    }
+
+
+    /// <summary>
+    /// 为未完成的响应创建异常并保留平台提供的原因
+    /// </summary>
+    private static InvalidOperationException IncompleteResponseException(string? reason)
+        => new(string.IsNullOrWhiteSpace(reason) ? "OpenAI Responses response is incomplete." : $"OpenAI Responses response is incomplete: {reason}");
+
+
+    /// <summary>
+    /// 按响应顺序提取回复文本和拒绝说明
     /// </summary>
     private static string ExtractOutputText(ResponseDto dto)
     {
 
-        if (!string.IsNullOrEmpty(dto.OutputText))
-        {
-            return dto.OutputText;
-        }
-
         StringBuilder builder = new();
+        var hasRefusal = false;
         foreach (var item in dto.Output ?? [])
         {
             if (item.Content == null)
@@ -321,19 +355,20 @@ public sealed class OpenAiResponsesLlmClient(HttpClient httpClient, LlmModelConf
 
             foreach (var content in item.Content)
             {
-                if (!string.Equals(content.Type, "output_text", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (!string.IsNullOrEmpty(content.Text))
+                if (content.Type == "output_text")
                 {
                     builder.Append(content.Text);
+                }
+                else if (content.Type == "refusal" && !string.IsNullOrEmpty(content.Refusal))
+                {
+                    builder.Append(content.Refusal);
+                    hasRefusal = true;
                 }
             }
         }
 
-        return builder.ToString();
+        // 顶层汇总文本可能省略拒绝说明，混合回复使用内容项还原原文
+        return !hasRefusal && !string.IsNullOrEmpty(dto.OutputText) ? dto.OutputText : builder.ToString();
     }
 
 
@@ -448,6 +483,13 @@ public sealed class OpenAiResponsesLlmClient(HttpClient httpClient, LlmModelConf
         /// </summary>
         [JsonPropertyName("text")]
         public string? Text { get; set; }
+
+
+        /// <summary>
+        /// 模型返回的拒绝说明
+        /// </summary>
+        [JsonPropertyName("refusal")]
+        public string? Refusal { get; set; }
     }
 
 

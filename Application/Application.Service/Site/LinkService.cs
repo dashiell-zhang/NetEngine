@@ -40,7 +40,7 @@ public class LinkService(DatabaseContext db, IdService idService) : ILinkService
                 return result;
             }
 
-            result.List = await query.OrderByDescending(t => t.Id).Select(t => new LinkDto
+            result.List = await query.OrderBy(t => t.Sort).ThenByDescending(t => t.Id).Select(t => new LinkDto
             {
                 Id = t.Id,
                 Name = t.Name,

@@ -8,12 +8,21 @@ using System.Text;
 namespace SourceGenerator.Core.DependencyInjection;
 
 /// <summary>
-/// 提供服务注册生成器共用的跨程序集方法发现与聚合代码生成能力
+/// 提供服务注册生成器共用的类型名称格式和跨程序集注册聚合能力
 /// </summary>
 internal static class ServiceRegistrationAggregation
 {
 
     private const string GeneratedExtensionTypeMetadataName = "NetEngine.Generated.ServiceCollectionExtensions";
+
+
+    /// <summary>
+    /// 注册代码中省略命名空间但保留外层类型的名称格式
+    /// </summary>
+    internal static readonly SymbolDisplayFormat RegistrationTypeNameFormat = new(
+        typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypes,
+        genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters,
+        miscellaneousOptions: SymbolDisplayFormat.MinimallyQualifiedFormat.MiscellaneousOptions);
 
 
     /// <summary>

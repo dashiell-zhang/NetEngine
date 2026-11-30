@@ -1,4 +1,4 @@
-using System.Text.Json.Nodes;
+using System.Text.Json;
 
 namespace Application.Model.LLM.LlmApp;
 
@@ -29,7 +29,7 @@ public class TestLlmAppRequestDto
     /// <summary>
     /// 额外请求参数（直接透传到当前协议请求体根字段）
     /// </summary>
-    public Dictionary<string, JsonNode>? ExtraBody { get; set; }
+    public JsonElement? ExtraBody { get; set; }
 
 
     /// <summary>

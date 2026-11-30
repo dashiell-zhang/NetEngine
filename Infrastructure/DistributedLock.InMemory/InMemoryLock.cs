@@ -12,9 +12,9 @@ public sealed class InMemoryLock : IDistributedLock
 {
 
     /// <summary>
-    /// 等待锁时的最大轮询间隔
+    /// 超长等待分段设置定时器，避免超出单次等待时长限制
     /// </summary>
-    private static readonly TimeSpan RetryInterval = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan MaxWaitSegment = TimeSpan.FromDays(1);
 
 
     /// <summary>
@@ -130,27 +130,22 @@ public sealed class InMemoryLock : IDistributedLock
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                for (int i = 0; i < semaphore; i++)
+                if (group.TryAcquireSlot(semaphore, wait, out var releaseNotification))
                 {
-                    var slot = group.Slots.GetOrAdd(i, static _ => new SemaphoreSlim(1, 1));
-
-                    if (await slot.WaitAsync(0))
+                    try
                     {
-                        try
-                        {
-                            var handle = new InMemoryLockHandle(key, group, slot, expiry);
-                            groupReferenceTransferred = true;
-                            return handle;
-                        }
-                        catch
-                        {
-                            slot.Release();
-                            throw;
-                        }
+                        var handle = new InMemoryLockHandle(key, group, expiry);
+                        groupReferenceTransferred = true;
+                        return handle;
+                    }
+                    catch
+                    {
+                        group.ReleaseSlot();
+                        throw;
                     }
                 }
 
-                if (!wait)
+                if (releaseNotification is null)
                 {
                     return null;
                 }
@@ -161,7 +156,14 @@ public sealed class InMemoryLock : IDistributedLock
                     return null;
                 }
 
-                await Task.Delay(remaining < RetryInterval ? remaining : RetryInterval, cancellationToken);
+                try
+                {
+                    await releaseNotification.WaitAsync(remaining < MaxWaitSegment ? remaining : MaxWaitSegment, cancellationToken);
+                }
+                catch (TimeoutException)
+                {
+                    // 按总等待时间判断超时，长等待可以继续下一段
+                }
 
                 if (Stopwatch.GetElapsedTime(startTimestamp) >= expiry)
                 {

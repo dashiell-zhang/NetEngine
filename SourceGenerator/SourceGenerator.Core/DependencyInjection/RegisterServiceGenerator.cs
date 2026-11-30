@@ -84,6 +84,18 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+
+    /// <summary>
+    /// 服务注册键为数组时报告的诊断
+    /// </summary>
+    private static readonly DiagnosticDescriptor ArrayServiceKeyDescriptor = new(
+        id: "RegisterService006",
+        title: "RegisterService 服务注册键不能为数组",
+        messageFormat: "服务 {0} 的注册键 Key 不支持数组，请提供单个键值",
+        category: "RegisterServiceGenerator",
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     private sealed class ServiceCandidate
     {
 
@@ -209,7 +221,19 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
                 }
 
                 var lifetime = GetLifetime(attrData) ?? "Transient";
-                var keyExpr = GetKeyExpression(attrData);
+                var key = attrData.NamedArguments.FirstOrDefault(pair => pair.Key == "Key").Value;
+                if (key.Kind == TypedConstantKind.Array && !key.IsNull)
+                {
+                    var attributeSyntax = attrData.ApplicationSyntaxReference?.GetSyntax(spc.CancellationToken) as AttributeSyntax;
+                    var keyArgument = attributeSyntax?.ArgumentList?.Arguments.FirstOrDefault(arg => arg.NameEquals?.Name.Identifier.ValueText == "Key");
+                    spc.ReportDiagnostic(Diagnostic.Create(
+                        ArrayServiceKeyDescriptor,
+                        keyArgument?.GetLocation() ?? GetAttributeLocation(attrData, typeSymbol),
+                        typeSymbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
+                    continue;
+                }
+
+                var keyExpr = !key.IsNull && AutoProxyEligibility.TryFormatAttributeArgument(key, out var expression) ? expression : null;
 
                 if (!TrySelectServiceType(typeSymbol, attrData, out var selectedServiceType, out var diagnostic))
                 {
@@ -561,8 +585,8 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
     /// <returns>类型名称显示信息</returns>
     private static DisplayInfo GetDisplay(INamedTypeSymbol typeSymbol)
     {
-        // 生成最小限定名和命名空间限定名（不加 global::），供冲突时回退
-        var minimal = typeSymbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+
+        var minimal = typeSymbol.ToDisplayString(ServiceRegistrationAggregation.RegistrationTypeNameFormat);
         var full = typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var ns = typeSymbol.ContainingNamespace is { IsGlobalNamespace: false }
             ? typeSymbol.ContainingNamespace.ToDisplayString()
@@ -577,6 +601,7 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
 
         var rootType = GeneratedTypeNameCollisionDetector.GetRootType(typeSymbol);
         return new DisplayInfo(minimal, full, ns, openGenericMinimalTypeof, openGenericFullTypeof, typeSymbol, rootType.Name, rootType.Arity, isGeneratedType: false);
+
     }
 
 
@@ -1018,38 +1043,6 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
                     _ => "Transient"
                 };
             }
-        }
-
-        return null;
-    }
-
-
-    /// <summary>
-    /// 从特性的命名参数中提取 Key，并生成对应的 C# 表达式字符串
-    /// </summary>
-    /// <param name="attr">RegisterService 特性数据</param>
-    /// <returns>Key 的 C# 表达式字符串；未设置或显式为 null 时返回 null</returns>
-    private static string? GetKeyExpression(AttributeData attr)
-    {
-        foreach (var pair in attr.NamedArguments)
-        {
-            if (pair.Key != "Key")
-                continue;
-
-            var typedConstant = pair.Value;
-
-            // 显式为 null，则视为没有 Key
-            if (typedConstant.Value is null)
-                return null;
-
-            if (!AutoProxyEligibility.TryFormatAttributeArgument(typedConstant, out var expr))
-                return null;
-
-            // 保险起见，防止出现字面量 "null"
-            if (string.Equals(expr, "null", StringComparison.Ordinal))
-                return null;
-
-            return expr;
         }
 
         return null;

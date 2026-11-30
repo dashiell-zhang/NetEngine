@@ -17,7 +17,7 @@
 		<PackageReference Include="Microsoft.AspNetCore.Components.Gateway" Version="11.0.0" PrivateAssets="all" />
 		<PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="11.0.0" />
 		<PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.23.0" />
-		<PackageReference Include="SkiaSharp.Views.Blazor" Version="4.157.0" />
+		<PackageReference Include="SkiaSharp.Views.Blazor" Version="4.158.0" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -27,18 +27,11 @@
 	</ItemGroup>
 
 	<!-- 跳过构建单独发布时，SDK 需要重新从源 HTML 生成发布版启动脚本地址和 import map -->
-	<Target Name="CollectHtmlInputsForNoBuildPublish"
-			BeforeTargets="GenerateHtmlAssetPlaceholdersPublishStaticWebAssets"
-			Condition="'$(NoBuild)' == 'true' and '$(OverrideHtmlAssetPlaceholders)' == 'true' and '@(_HtmlStaticWebAssets)' == ''">
+	<Target Name="CollectHtmlInputsForNoBuildPublish" BeforeTargets="GenerateHtmlAssetPlaceholdersPublishStaticWebAssets" Condition="'$(NoBuild)' == 'true' and '$(OverrideHtmlAssetPlaceholders)' == 'true' and '@(_HtmlStaticWebAssets)' == ''">
 		<ItemGroup>
 			<_PublishHtmlContent Include="@(Content)" Condition="'%(Extension)' == '.html'" />
 		</ItemGroup>
-		<DefineStaticWebAssets CandidateAssets="@(_PublishHtmlContent)"
-				RelativePathPattern="wwwroot/**"
-				SourceType="Discovered" SourceId="$(PackageId)"
-				ContentRoot="$(MSBuildProjectDirectory)\wwwroot\" BasePath="$(StaticWebAssetBasePath)"
-				FingerprintCandidates="$(StaticWebAssetsFingerprintContent)"
-				FingerprintPatterns="@(StaticWebAssetFingerprintPattern)">
+		<DefineStaticWebAssets CandidateAssets="@(_PublishHtmlContent)" RelativePathPattern="wwwroot/**" SourceType="Discovered" SourceId="$(PackageId)" ContentRoot="$(MSBuildProjectDirectory)\wwwroot\" BasePath="$(StaticWebAssetBasePath)" FingerprintCandidates="$(StaticWebAssetsFingerprintContent)" FingerprintPatterns="@(StaticWebAssetFingerprintPattern)">
 			<Output TaskParameter="Assets" ItemName="_HtmlStaticWebAssets" />
 		</DefineStaticWebAssets>
 	</Target>

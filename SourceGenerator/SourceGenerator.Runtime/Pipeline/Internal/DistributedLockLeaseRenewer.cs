@@ -262,16 +262,23 @@ internal sealed class DistributedLockLeaseRenewer
     private void LogLeaseLost(Exception? exception = null)
     {
 
-        if (logger?.IsEnabled(LogLevel.Error) != true)
-            return;
-
-        if (exception is null)
+        try
         {
-            logger.LogError("Distributed lock lease lost method={Method} traceId={TraceId} key={LockKey} expirySeconds={ExpirySeconds} Business execution will continue", method, traceId, lockKey, expiry.TotalSeconds);
-            return;
-        }
+            if (logger?.IsEnabled(LogLevel.Error) != true)
+                return;
 
-        logger.LogError(exception, "Distributed lock lease renewal error method={Method} traceId={TraceId} key={LockKey} expirySeconds={ExpirySeconds} Business execution will continue", method, traceId, lockKey, expiry.TotalSeconds);
+            if (exception is null)
+            {
+                logger.LogError("Distributed lock lease lost method={Method} traceId={TraceId} key={LockKey} expirySeconds={ExpirySeconds} Business execution will continue", method, traceId, lockKey, expiry.TotalSeconds);
+                return;
+            }
+
+            logger.LogError(exception, "Distributed lock lease renewal error method={Method} traceId={TraceId} key={LockKey} expirySeconds={ExpirySeconds} Business execution will continue", method, traceId, lockKey, expiry.TotalSeconds);
+        }
+        catch (Exception)
+        {
+            // 租约日志异常不能中断后续的锁释放
+        }
 
     }
 

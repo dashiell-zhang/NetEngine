@@ -99,18 +99,43 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
         {
             await leaseRenewer.StopAsync();
 
+            Exception? releaseError = null;
             try
             {
                 await lockHandle.DisposeAsync();
-
-                if (ctx.Logger?.IsEnabled(LogLevel.Information) == true)
-                    ctx.Logger.LogInformation("Cache stampede lock released method={Method} traceId={TraceId}", ctx.Method, ctx.TraceId);
             }
             catch (Exception ex)
             {
-                if (ctx.Logger?.IsEnabled(LogLevel.Error) == true)
-                    ctx.Logger.LogError(ex, "Cache stampede lock release error method={Method} traceId={TraceId}", ctx.Method, ctx.TraceId);
+                releaseError = ex;
             }
+
+            LogReleaseResult(ctx, releaseError);
+        }
+
+    }
+
+
+    /// <summary>
+    /// 记录缓存回源锁的释放结果并隔离日志异常
+    /// </summary>
+    private static void LogReleaseResult(InvocationContext ctx, Exception? releaseError)
+    {
+
+        try
+        {
+            if (releaseError is null)
+            {
+                if (ctx.Logger?.IsEnabled(LogLevel.Information) == true)
+                    ctx.Logger.LogInformation("Cache stampede lock released method={Method} traceId={TraceId}", ctx.Method, ctx.TraceId);
+            }
+            else if (ctx.Logger?.IsEnabled(LogLevel.Error) == true)
+            {
+                ctx.Logger.LogError(releaseError, "Cache stampede lock release error method={Method} traceId={TraceId}", ctx.Method, ctx.TraceId);
+            }
+        }
+        catch (Exception)
+        {
+            // 收尾日志异常不能覆盖业务返回值或原始异常
         }
 
     }

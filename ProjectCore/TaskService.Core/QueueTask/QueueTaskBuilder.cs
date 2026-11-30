@@ -12,9 +12,15 @@ public class QueueTaskBuilder
     public static readonly Dictionary<string, QueueTaskInfo> queueMethodList = [];
 
 
+    /// <summary>
+    /// 注册任务类自身声明的公开队列任务方法
+    /// </summary>
     public static void Builder(Type cls)
     {
-        var taskList = cls.GetMethods().Where(t => t.GetCustomAttributes(typeof(QueueTaskAttribute), false).Length > 0).ToList();
+
+        TaskWorkerSelection.ValidateTaskType(cls);
+        var taskList = cls.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            .Where(method => method.IsDefined(typeof(QueueTaskAttribute), inherit: false));
 
         foreach (var method in taskList)
         {
@@ -36,6 +42,12 @@ public class QueueTaskBuilder
             if (semaphoreStr != null)
             {
                 semaphore = int.Parse(semaphoreStr);
+            }
+
+            if (semaphore <= 0)
+            {
+                var parameters = string.Join(", ", method.GetParameters().Select(parameter => parameter.ParameterType.ToString()));
+                throw new InvalidOperationException($"队列任务 {name} 的方法 {cls.FullName}.{method.Name}({parameters}) 配置了 Semaphore = {semaphore}，并发数必须大于 0");
             }
 
             queueMethodList.Add(name, new()

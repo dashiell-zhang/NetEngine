@@ -138,7 +138,7 @@ public sealed class RedisLockHandle : IDistributedLockHandle
 
         try
         {
-            await Database.LockReleaseAsync(LockKey, LockValue);
+            await Database.SortedSetRemoveAsync(LockKey, LockValue);
         }
         catch (Exception ex)
         {

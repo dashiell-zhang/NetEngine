@@ -44,9 +44,8 @@ internal static class AutoProxyEligibility
         if (!validation.CanGenerate)
             return new AutoProxyAnalysisResult(validation);
 
-        var inheritedBehaviorMethods = GetEffectiveInheritedBehaviorMethods(type).ToArray();
-        var effectiveProxyMethods = GetEffectiveProxyMethods(type, inheritedBehaviorMethods).ToArray();
-        var explicitInterfaceMethods = new List<ExplicitInterfaceProxyMethod>();
+        var effectiveProxyMethods = new List<(IMethodSymbol Method, IReadOnlyList<AttributeData> Behaviors)>();
+        var unsupportedProxyBehaviors = new List<UnsupportedProxyBehaviorResult>();
         var unsupportedAsyncByRefMethods = new List<IMethodSymbol>();
         var unsupportedPointerMethods = new List<IMethodSymbol>();
         var unsupportedRefLikeReturnMethods = new List<IMethodSymbol>();
@@ -58,61 +57,92 @@ internal static class AutoProxyEligibility
                 unsupportedPointerMethods.Add(constructor);
         }
 
-        foreach (var method in effectiveProxyMethods)
+        var interfaceBehaviors = GetInterfaceBehaviors(type, unsupportedDefaultInterfaceMethods, unsupportedProxyBehaviors);
+        var closerMethods = new List<IMethodSymbol>();
+        for (var current = type; current is not null; current = current.BaseType)
         {
-            CollectUnsupportedSignatures(method, unsupportedAsyncByRefMethods, unsupportedPointerMethods, unsupportedRefLikeReturnMethods);
-        }
-
-        foreach (var iface in type.AllInterfaces)
-        {
-            foreach (var member in iface.GetMembers())
+            var methods = current.GetMembers().OfType<IMethodSymbol>().ToArray();
+            foreach (var method in methods)
             {
-                if (member is not IMethodSymbol method)
+                var declared = method.GetAttributes().Where(IsProxyBehaviorAttribute).ToArray();
+                var slot = GetVirtualSlot(method);
+                interfaceBehaviors.TryGetValue(slot, out var fromInterfaces);
+                if (declared.Length == 0 && fromInterfaces is null)
                     continue;
 
-                if (IsDefaultInterfaceMethod(method)
-                    && method.GetAttributes().Any(IsProxyBehaviorAttribute)
-                    && !HasClassImplementation(type, method))
+                if (closerMethods.Any(closer => BlocksInheritedMethod(type, closer, method)))
+                    continue;
+
+                var behaviors = fromInterfaces ?? new List<AttributeData>();
+                behaviors.AddRange(declared);
+                interfaceBehaviors.Remove(slot);
+
+                if (!CanGenerateOverride(type, method, out var reason))
                 {
-                    unsupportedDefaultInterfaceMethods.Add(method);
+                    foreach (var attribute in behaviors)
+                        unsupportedProxyBehaviors.Add(CreateUnsupportedBehaviorResult(method, attribute, reason));
+
+                    continue;
                 }
 
-                if (!ShouldGenerateExplicitInterfaceMethod(type, method, out var implementationMethod))
-                    continue;
-
-                explicitInterfaceMethods.Add(new ExplicitInterfaceProxyMethod(iface, method, implementationMethod));
-                CollectUnsupportedSignatures(implementationMethod ?? method, unsupportedAsyncByRefMethods, unsupportedPointerMethods, unsupportedRefLikeReturnMethods);
+                effectiveProxyMethods.Add((method, behaviors));
+                CollectUnsupportedSignatures(method, unsupportedAsyncByRefMethods, unsupportedPointerMethods, unsupportedRefLikeReturnMethods);
+                unsupportedProxyBehaviors.AddRange(GetOptionsTypeConflictResults(method, behaviors));
+                unsupportedProxyBehaviors.AddRange(GetBehaviorCompatibilityResults(type, method, behaviors, compilation));
             }
+            closerMethods.AddRange(methods);
         }
 
-        var unsupportedProxyBehaviors = GetUnsupportedProxyBehaviors(type, compilation, inheritedBehaviorMethods, explicitInterfaceMethods).ToArray();
+        foreach (var hidden in interfaceBehaviors)
+        {
+            foreach (var attribute in hidden.Value)
+                unsupportedProxyBehaviors.Add(CreateUnsupportedBehaviorResult(hidden.Key, attribute, "接口映射的实现被同签名成员隐藏，派生代理无法 override 该实现"));
+        }
 
-        return new AutoProxyAnalysisResult(validation, effectiveProxyMethods, explicitInterfaceMethods, unsupportedAsyncByRefMethods, unsupportedPointerMethods, unsupportedRefLikeReturnMethods, unsupportedDefaultInterfaceMethods, unsupportedProxyBehaviors);
+        return new AutoProxyAnalysisResult(validation, effectiveProxyMethods, unsupportedAsyncByRefMethods, unsupportedPointerMethods, unsupportedRefLikeReturnMethods, unsupportedDefaultInterfaceMethods, unsupportedProxyBehaviors);
 
     }
 
 
     /// <summary>
-    /// 获取目标类型需要生成 override 的直接方法和有效继承代理方法
+    /// 按接口在目标类中实际映射的方法槽汇集行为特性
     /// </summary>
-    /// <param name="type">待生成代理的目标类型</param>
-    /// <param name="inheritedBehaviorMethods">从基类继承的代理行为方法</param>
-    /// <returns>需要生成 override 的方法列表</returns>
-    private static IEnumerable<IMethodSymbol> GetEffectiveProxyMethods(INamedTypeSymbol type, IEnumerable<IMethodSymbol> inheritedBehaviorMethods)
+    private static Dictionary<IMethodSymbol, List<AttributeData>> GetInterfaceBehaviors(INamedTypeSymbol type, List<IMethodSymbol> unsupportedDefaults, List<UnsupportedProxyBehaviorResult> unsupportedBehaviors)
     {
 
-        foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
+        var behaviors = new Dictionary<IMethodSymbol, List<AttributeData>>(SymbolEqualityComparer.Default);
+        foreach (var iface in type.AllInterfaces)
         {
-            if (ShouldGenerateDerivedOverride(method)
-                && method.GetAttributes().Any(IsProxyBehaviorAttribute))
-                yield return method;
-        }
+            foreach (var method in iface.GetMembers().OfType<IMethodSymbol>())
+            {
+                var attributes = method.GetAttributes().Where(IsProxyBehaviorAttribute).ToArray();
+                if (attributes.Length == 0)
+                    continue;
 
-        foreach (var method in inheritedBehaviorMethods)
-        {
-            if (CanGenerateInheritedOverride(type, method, out _))
-                yield return method;
+                var implementation = type.FindImplementationForInterfaceMember(method) as IMethodSymbol;
+                if (IsDefaultInterfaceMethod(method) && implementation?.ContainingType.TypeKind != TypeKind.Class)
+                {
+                    unsupportedDefaults.Add(method);
+                    continue;
+                }
+                if (method.MethodKind != MethodKind.Ordinary || method.IsStatic || implementation?.ContainingType.TypeKind != TypeKind.Class)
+                {
+                    foreach (var attribute in attributes)
+                        unsupportedBehaviors.Add(CreateUnsupportedBehaviorResult(method, attribute, "接口行为必须对应类中可 override 的实例方法"));
+
+                    continue;
+                }
+
+                var slot = GetVirtualSlot(implementation);
+                if (!behaviors.TryGetValue(slot, out var attributesForSlot))
+                {
+                    attributesForSlot = new List<AttributeData>();
+                    behaviors.Add(slot, attributesForSlot);
+                }
+                attributesForSlot.AddRange(attributes);
+            }
         }
+        return behaviors;
 
     }
 
@@ -205,122 +235,6 @@ internal static class AutoProxyEligibility
 
         if (HasUnsupportedRefLikeSignature(method))
             unsupportedRefLikeReturnMethods.Add(method);
-
-    }
-
-
-    /// <summary>
-    /// 获取目标类型中无法在实际代理路径执行的行为特性
-    /// </summary>
-    /// <param name="type">待检查的目标类型</param>
-    /// <param name="compilation">当前编译上下文</param>
-    /// <returns>不兼容的代理行为列表</returns>
-    private static IEnumerable<UnsupportedProxyBehaviorResult> GetUnsupportedProxyBehaviors(INamedTypeSymbol type, Compilation compilation, IReadOnlyList<IMethodSymbol> inheritedBehaviorMethods, IReadOnlyList<ExplicitInterfaceProxyMethod> explicitInterfaceMethods)
-    {
-
-        var explicitInterfaceMethodsByMethod = explicitInterfaceMethods.ToDictionary(static item => item.Method, SymbolEqualityComparer.Default);
-        var explicitlyProxiedImplementationMethods = new HashSet<IMethodSymbol>(explicitInterfaceMethods
-            .Where(static item => item.ImplementationMethod is not null)
-            .Select(static item => item.ImplementationMethod!), SymbolEqualityComparer.Default);
-
-        foreach (var method in type.GetMembers().OfType<IMethodSymbol>())
-        {
-            var behaviorAttributes = method.GetAttributes().Where(IsProxyBehaviorAttribute).ToArray();
-
-            if (behaviorAttributes.Length == 0)
-                continue;
-
-            var proxiedThroughExplicitInterface = explicitlyProxiedImplementationMethods.Contains(method);
-
-            if (!ShouldGenerateDerivedOverride(method) && !proxiedThroughExplicitInterface)
-            {
-                foreach (var attribute in behaviorAttributes)
-                {
-                    yield return CreateUnsupportedBehaviorResult(method, attribute, "该方法既不能生成 override 代理，也不属于可生成显式实现的接口代理路径");
-                }
-
-                continue;
-            }
-
-            if (!proxiedThroughExplicitInterface)
-            {
-                foreach (var result in GetOptionsTypeConflictResults(method, behaviorAttributes))
-                {
-                    yield return result;
-                }
-            }
-
-            foreach (var result in GetBehaviorCompatibilityResults(type, method, behaviorAttributes, compilation))
-            {
-                yield return result;
-            }
-        }
-
-        foreach (var method in inheritedBehaviorMethods)
-        {
-            var behaviorAttributes = method.GetAttributes().Where(IsProxyBehaviorAttribute).ToArray();
-            var proxiedThroughExplicitInterface = explicitlyProxiedImplementationMethods.Contains(method);
-
-            if (!proxiedThroughExplicitInterface && !CanGenerateInheritedOverride(type, method, out var reason))
-            {
-                foreach (var attribute in behaviorAttributes)
-                {
-                    yield return CreateUnsupportedBehaviorResult(method, attribute, reason);
-                }
-
-                continue;
-            }
-
-            // 接口代理路径在合并接口与实现方法的特性后统一检查配置冲突
-            if (!proxiedThroughExplicitInterface)
-            {
-                foreach (var result in GetOptionsTypeConflictResults(method, behaviorAttributes))
-                {
-                    yield return result;
-                }
-            }
-
-            foreach (var result in GetBehaviorCompatibilityResults(type, method, behaviorAttributes, compilation))
-            {
-                yield return result;
-            }
-        }
-
-        foreach (var iface in type.AllInterfaces)
-        {
-            foreach (var method in iface.GetMembers().OfType<IMethodSymbol>())
-            {
-                var behaviorAttributes = method.GetAttributes().Where(IsProxyBehaviorAttribute).ToArray();
-
-                if (!explicitInterfaceMethodsByMethod.TryGetValue(method, out var explicitInterfaceMethod))
-                {
-                    if (IsDefaultInterfaceMethod(method) && !HasClassImplementation(type, method))
-                        continue;
-
-                    foreach (var attribute in behaviorAttributes)
-                    {
-                        yield return CreateUnsupportedBehaviorResult(method, attribute, "该接口方法不会生成显式接口代理实现，请将行为特性标注到实际被重写的实现方法");
-                    }
-
-                    continue;
-                }
-
-                var implementationMethod = explicitInterfaceMethod.ImplementationMethod;
-                var implementationAttributes = implementationMethod?.GetAttributes().Where(IsProxyBehaviorAttribute)
-                    ?? Enumerable.Empty<AttributeData>();
-                var effectiveBehaviorAttributes = behaviorAttributes.Concat(implementationAttributes).ToArray();
-
-                foreach (var result in GetOptionsTypeConflictResults(method, effectiveBehaviorAttributes))
-                {
-                    yield return result;
-                }
-
-                foreach (var result in GetBehaviorCompatibilityResults(type, method, behaviorAttributes, compilation))
-                {
-                    yield return result;
-                }
-            }
-        }
 
     }
 
@@ -605,37 +519,6 @@ internal static class AutoProxyEligibility
 
 
     /// <summary>
-    /// 获取基类中被当前类型直接继承的代理行为方法
-    /// </summary>
-    /// <param name="type">当前代理目标类型</param>
-    /// <returns>有效继承的代理行为方法列表</returns>
-    private static IEnumerable<IMethodSymbol> GetEffectiveInheritedBehaviorMethods(INamedTypeSymbol type)
-    {
-
-        var closerMethods = type.GetMembers().OfType<IMethodSymbol>().ToList();
-
-        for (var baseType = type.BaseType; baseType is not null && baseType.SpecialType != SpecialType.System_Object; baseType = baseType.BaseType)
-        {
-            var baseMethods = baseType.GetMembers().OfType<IMethodSymbol>().ToArray();
-
-            foreach (var method in baseMethods)
-            {
-                if (closerMethods.Any(closerMethod => BlocksInheritedMethod(type, closerMethod, method)))
-                    continue;
-
-                if (!method.GetAttributes().Any(IsProxyBehaviorAttribute))
-                    continue;
-
-                yield return method;
-            }
-
-            closerMethods.AddRange(baseMethods);
-        }
-
-    }
-
-
-    /// <summary>
     /// 判断较近继承层的方法是否阻断更远基类方法的行为传播
     /// </summary>
     /// <param name="targetType">当前代理目标类型</param>
@@ -648,7 +531,7 @@ internal static class AutoProxyEligibility
         if (!IsAccessibleFromDerivedProxy(targetType, closerMethod))
             return false;
 
-        if (IsSameVirtualMethodSlot(closerMethod, inheritedMethod))
+        if (SymbolEqualityComparer.Default.Equals(GetVirtualSlot(closerMethod), GetVirtualSlot(inheritedMethod)))
             return true;
 
         return HaveSameMethodSignature(closerMethod, inheritedMethod);
@@ -657,50 +540,44 @@ internal static class AutoProxyEligibility
 
 
     /// <summary>
-    /// 判断两个方法是否属于同一虚方法重写链
+    /// 获取虚方法重写链的起点以合并对应接口行为
     /// </summary>
-    /// <param name="closerMethod">较近继承层中的方法</param>
-    /// <param name="inheritedMethod">更远基类中的候选方法</param>
-    /// <returns>如果较近方法重写了候选方法所在的虚方法槽则返回 true</returns>
-    private static bool IsSameVirtualMethodSlot(IMethodSymbol closerMethod, IMethodSymbol inheritedMethod)
+    private static IMethodSymbol GetVirtualSlot(IMethodSymbol method)
     {
 
-        for (var current = closerMethod; current is not null; current = current.OverriddenMethod)
-        {
-            if (SymbolEqualityComparer.Default.Equals(current.OriginalDefinition, inheritedMethod.OriginalDefinition))
-                return true;
-        }
+        while (method.OverriddenMethod is { } overridden)
+            method = overridden;
 
-        return false;
+        return method;
 
     }
 
 
     /// <summary>
-    /// 判断继承方法是否可以在当前目标类型的派生代理中生成 override
+    /// 判断实例方法是否可以在当前目标类型的派生代理中生成 override
     /// </summary>
     /// <param name="targetType">当前代理目标类型</param>
-    /// <param name="method">待生成的继承方法</param>
+    /// <param name="method">待重写的实现方法</param>
     /// <param name="reason">不能生成时的具体原因</param>
     /// <returns>如果可以生成安全 override 则返回 true</returns>
-    private static bool CanGenerateInheritedOverride(INamedTypeSymbol targetType, IMethodSymbol method, out string reason)
+    private static bool CanGenerateOverride(INamedTypeSymbol targetType, IMethodSymbol method, out string reason)
     {
 
-        if (!ShouldGenerateDerivedOverride(method))
+        if (method.MethodKind != MethodKind.Ordinary || method.IsStatic || method.IsSealed || !(method.IsVirtual || method.IsOverride || method.IsAbstract))
         {
-            reason = "继承方法不是可重写的实例 virtual 或 override 方法";
+            reason = "代理行为要求实现方法为可重写的实例方法，请使用 virtual 或未密封的 override";
             return false;
         }
 
         if (method.IsAbstract)
         {
-            reason = "继承方法是 abstract 方法，当前代理无法通过 base 调用原始实现";
+            reason = "方法是 abstract 方法，当前代理无法通过 base 调用原始实现";
             return false;
         }
 
         if (!IsAccessibleFromDerivedProxy(targetType, method))
         {
-            reason = "继承方法的访问级别不允许当前生成代理进行 override";
+            reason = "方法的访问级别不允许当前生成代理进行 override";
             return false;
         }
 
@@ -997,63 +874,6 @@ internal static class AutoProxyEligibility
         }
 
         return hash.ToString("X8", System.Globalization.CultureInfo.InvariantCulture);
-
-    }
-
-
-    /// <summary>
-    /// 判断方法是否需要生成派生类 override 实现
-    /// </summary>
-    /// <param name="method">待检查的方法</param>
-    /// <returns>如果需要生成派生类 override 实现则返回 true</returns>
-    private static bool ShouldGenerateDerivedOverride(IMethodSymbol method)
-    {
-
-        if (method.MethodKind is MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove or MethodKind.EventRaise or MethodKind.StaticConstructor or MethodKind.Constructor)
-            return false;
-
-        if (!IsSupportedOverrideAccessibility(method.DeclaredAccessibility) || method.IsStatic)
-            return false;
-
-        if (method.IsSealed)
-            return false;
-
-        return method.IsVirtual || method.IsAbstract || method.IsOverride;
-
-    }
-
-
-    /// <summary>
-    /// 判断接口方法是否需要生成显式接口代理实现
-    /// </summary>
-    /// <param name="type">待检查的目标类型</param>
-    /// <param name="method">待检查的接口方法</param>
-    /// <param name="impl">接口方法在目标类型中的实现</param>
-    /// <returns>如果需要生成显式接口代理实现则返回 true</returns>
-    private static bool ShouldGenerateExplicitInterfaceMethod(INamedTypeSymbol type, IMethodSymbol method, out IMethodSymbol? impl)
-    {
-
-        impl = null;
-
-        if (method.MethodKind != MethodKind.Ordinary
-            || method.IsStatic
-            || method.DeclaredAccessibility != Accessibility.Public)
-            return false;
-
-        impl = type.FindImplementationForInterfaceMember(method) as IMethodSymbol;
-
-        var hasInterfaceBehavior = method.GetAttributes().Any(IsProxyBehaviorAttribute);
-        var hasImplementationBehavior = impl?.GetAttributes().Any(IsProxyBehaviorAttribute) == true;
-        if (!hasInterfaceBehavior && !hasImplementationBehavior)
-            return false;
-
-        if (impl is not null && impl.ExplicitInterfaceImplementations.Length > 0)
-            return false;
-
-        if (impl is not null && (impl.IsVirtual || impl.IsAbstract || impl.IsOverride))
-            return false;
-
-        return true;
 
     }
 
@@ -1924,23 +1744,6 @@ internal static class AutoProxyEligibility
 
 
     /// <summary>
-    /// 判断目标类型或其基类是否提供了接口方法的类实现
-    /// </summary>
-    /// <param name="type">待检查的目标类型</param>
-    /// <param name="method">待检查的接口方法</param>
-    /// <returns>如果接口方法由类层次结构实现则返回 true</returns>
-    private static bool HasClassImplementation(INamedTypeSymbol type, IMethodSymbol method)
-    {
-
-        var impl = type.FindImplementationForInterfaceMember(method) as IMethodSymbol;
-
-        return impl is not null
-               && impl.ContainingType.TypeKind == TypeKind.Class;
-
-    }
-
-
-    /// <summary>
     /// 判断返回值是否为 Task 或 ValueTask
     /// </summary>
     /// <param name="returnType">待检查的返回值类型</param>
@@ -1976,19 +1779,6 @@ internal static class AutoProxyEligibility
                    && !IsType(namedType, "System.Threading.Tasks.ValueTask"));
 
     }
-
-
-    /// <summary>
-    /// 判断指定可访问性是否支持生成派生类 override
-    /// </summary>
-    /// <param name="accessibility">待检查的访问性</param>
-    /// <returns>如果支持生成派生类 override 则返回 true</returns>
-    private static bool IsSupportedOverrideAccessibility(Accessibility accessibility)
-        => accessibility is Accessibility.Public
-            or Accessibility.Protected
-            or Accessibility.Internal
-            or Accessibility.ProtectedOrInternal
-            or Accessibility.ProtectedAndInternal;
 
 
     /// <summary>
@@ -2041,15 +1831,9 @@ internal sealed class AutoProxyAnalysisResult
 
 
     /// <summary>
-    /// 需要生成派生重写的有效方法
+    /// 需要生成派生重写的方法及其接口与实现行为
     /// </summary>
-    public IReadOnlyList<IMethodSymbol> EffectiveProxyMethods { get; }
-
-
-    /// <summary>
-    /// 需要生成显式接口实现的方法
-    /// </summary>
-    public IReadOnlyList<ExplicitInterfaceProxyMethod> ExplicitInterfaceMethods { get; }
+    public IReadOnlyList<(IMethodSymbol Method, IReadOnlyList<AttributeData> Behaviors)> EffectiveProxyMethods { get; }
 
 
     /// <summary>
@@ -2101,8 +1885,7 @@ internal sealed class AutoProxyAnalysisResult
     {
 
         Validation = validation;
-        EffectiveProxyMethods = System.Array.Empty<IMethodSymbol>();
-        ExplicitInterfaceMethods = System.Array.Empty<ExplicitInterfaceProxyMethod>();
+        EffectiveProxyMethods = System.Array.Empty<(IMethodSymbol, IReadOnlyList<AttributeData>)>();
         UnsupportedAsyncByRefMethods = System.Array.Empty<IMethodSymbol>();
         UnsupportedPointerMethods = System.Array.Empty<IMethodSymbol>();
         UnsupportedRefLikeReturnMethods = System.Array.Empty<IMethodSymbol>();
@@ -2116,66 +1899,22 @@ internal sealed class AutoProxyAnalysisResult
     /// 使用目标类型及方法分析结果创建完整分析结果
     /// </summary>
     /// <param name="validation">目标类型合法性检查结果</param>
-    /// <param name="effectiveProxyMethods">需要生成派生重写的有效方法</param>
-    /// <param name="explicitInterfaceMethods">需要生成显式接口实现的方法</param>
+    /// <param name="effectiveProxyMethods">需要生成派生重写的方法及其接口与实现行为</param>
     /// <param name="unsupportedAsyncByRefMethods">包含引用参数的异步方法</param>
     /// <param name="unsupportedPointerMethods">包含指针签名的方法</param>
     /// <param name="unsupportedRefLikeReturnMethods">包含引用结构返回值的方法</param>
     /// <param name="unsupportedDefaultInterfaceMethods">无法安全代理的接口默认实现方法</param>
     /// <param name="unsupportedProxyBehaviors">无法在实际代理路径执行的行为特性</param>
-    public AutoProxyAnalysisResult(AutoProxyValidationResult validation, IReadOnlyList<IMethodSymbol> effectiveProxyMethods, IReadOnlyList<ExplicitInterfaceProxyMethod> explicitInterfaceMethods, IReadOnlyList<IMethodSymbol> unsupportedAsyncByRefMethods, IReadOnlyList<IMethodSymbol> unsupportedPointerMethods, IReadOnlyList<IMethodSymbol> unsupportedRefLikeReturnMethods, IReadOnlyList<IMethodSymbol> unsupportedDefaultInterfaceMethods, IReadOnlyList<UnsupportedProxyBehaviorResult> unsupportedProxyBehaviors)
+    public AutoProxyAnalysisResult(AutoProxyValidationResult validation, IReadOnlyList<(IMethodSymbol Method, IReadOnlyList<AttributeData> Behaviors)> effectiveProxyMethods, IReadOnlyList<IMethodSymbol> unsupportedAsyncByRefMethods, IReadOnlyList<IMethodSymbol> unsupportedPointerMethods, IReadOnlyList<IMethodSymbol> unsupportedRefLikeReturnMethods, IReadOnlyList<IMethodSymbol> unsupportedDefaultInterfaceMethods, IReadOnlyList<UnsupportedProxyBehaviorResult> unsupportedProxyBehaviors)
     {
 
         Validation = validation;
         EffectiveProxyMethods = effectiveProxyMethods;
-        ExplicitInterfaceMethods = explicitInterfaceMethods;
         UnsupportedAsyncByRefMethods = unsupportedAsyncByRefMethods;
         UnsupportedPointerMethods = unsupportedPointerMethods;
         UnsupportedRefLikeReturnMethods = unsupportedRefLikeReturnMethods;
         UnsupportedDefaultInterfaceMethods = unsupportedDefaultInterfaceMethods;
         UnsupportedProxyBehaviors = unsupportedProxyBehaviors;
-
-    }
-
-}
-
-
-/// <summary>
-/// 保存需要生成代理的显式接口方法及其实现映射
-/// </summary>
-internal readonly struct ExplicitInterfaceProxyMethod
-{
-
-    /// <summary>
-    /// 声明接口方法的接口类型
-    /// </summary>
-    public INamedTypeSymbol InterfaceType { get; }
-
-
-    /// <summary>
-    /// 需要生成显式实现的接口方法
-    /// </summary>
-    public IMethodSymbol Method { get; }
-
-
-    /// <summary>
-    /// 目标类型中对应的实现方法
-    /// </summary>
-    public IMethodSymbol? ImplementationMethod { get; }
-
-
-    /// <summary>
-    /// 创建显式接口代理方法映射
-    /// </summary>
-    /// <param name="interfaceType">声明接口方法的接口类型</param>
-    /// <param name="method">需要生成显式实现的接口方法</param>
-    /// <param name="implementationMethod">目标类型中对应的实现方法</param>
-    public ExplicitInterfaceProxyMethod(INamedTypeSymbol interfaceType, IMethodSymbol method, IMethodSymbol? implementationMethod)
-    {
-
-        InterfaceType = interfaceType;
-        Method = method;
-        ImplementationMethod = implementationMethod;
 
     }
 

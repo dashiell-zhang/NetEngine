@@ -57,10 +57,7 @@ internal class ScheduleTaskBackgroundService(IServiceProvider serviceProvider, I
                             {
                                 var nowTime = DateTimeOffset.UtcNow;
 
-                                if (item.LastTime == null)
-                                {
-                                    item.LastTime = nowTime.AddSeconds(5);
-                                }
+                                item.LastTime ??= nowTime;
 
                                 var nextTime = CronHelper.GetNextOccurrence(item.Cron, item.LastTime.Value);
 
@@ -72,14 +69,14 @@ internal class ScheduleTaskBackgroundService(IServiceProvider serviceProvider, I
 
                                     if (runingTaskList.TryAdd(key, null))
                                     {
+                                        item.LastTime = nextTime;
                                         if (item.SkipIfRunning && !skipIfRunningSet.TryAdd(item.Name, null))
                                         {
                                             runingTaskList.TryRemove(key, out _);
                                         }
                                         else
                                         {
-                                            item.LastTime = nextTime;
-                                            executions.Add(RunActionAsync(item, key));
+                                            executions.Add(Task.Run(() => RunActionAsync(item, key)));
                                         }
                                     }
                                 }

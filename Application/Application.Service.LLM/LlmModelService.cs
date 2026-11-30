@@ -89,7 +89,7 @@ public class LlmModelService(DatabaseContext db, IdService idService, IDistribut
 
         var name = createLlmModel.Name.Trim();
         var modelId = createLlmModel.ModelId.Trim();
-        var endpoint = createLlmModel.Endpoint.Trim();
+        var endpoint = ValidateEndpoint(createLlmModel.Endpoint);
 
         ValidateProtocolType(createLlmModel.ProtocolType);
 
@@ -144,7 +144,7 @@ public class LlmModelService(DatabaseContext db, IdService idService, IDistribut
 
         var name = updateLlmModel.Name.Trim();
         var modelId = updateLlmModel.ModelId.Trim();
-        var endpoint = updateLlmModel.Endpoint.Trim();
+        var endpoint = ValidateEndpoint(updateLlmModel.Endpoint);
 
         ValidateProtocolType(updateLlmModel.ProtocolType);
 
@@ -257,6 +257,23 @@ public class LlmModelService(DatabaseContext db, IdService idService, IDistribut
                 ProtocolType = t.ProtocolType
             })
             .ToListAsync();
+    }
+
+
+    /// <summary>
+    /// 校验模型端点为带主机名的 HTTP 或 HTTPS 绝对地址并返回去除首尾空白的原文
+    /// </summary>
+    private static string ValidateEndpoint(string? endpoint)
+    {
+
+        var address = endpoint?.Trim() ?? string.Empty;
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || uri.Host.Length == 0 || !uri.IsWellFormedOriginalString())
+        {
+            throw new CustomException("请输入以 http:// 或 https:// 开头的完整端点地址");
+        }
+
+        return address;
+
     }
 
 

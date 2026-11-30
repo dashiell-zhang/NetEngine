@@ -92,10 +92,10 @@ internal class TaskSettingSyncBackgroundService(IServiceProvider serviceProvider
         foreach (var item in ScheduleTaskBuilder.scheduleMethodList)
         {
 
-            if (item.Key.Contains(":") == false)
+            if (item.Value.Method.GetParameters().Length == 0)
             {
 
-                var task = scheduleTaskSettings.FirstOrDefault(t => t.Name == item.Key);
+                var task = scheduleTaskSettings.FirstOrDefault(t => t.Name == item.Key && t.Parameter == null);
                 if (task != null)
                 {
                     item.Value.Cron = string.IsNullOrWhiteSpace(task.Cron) ? item.Value.DefaultCron : task.Cron;

@@ -285,11 +285,12 @@ public sealed class BackgroundServiceGenerator : IIncrementalGenerator
     /// <returns>类型名称显示信息</returns>
     private static DisplayInfo GetDisplay(INamedTypeSymbol typeSymbol)
     {
-        // 生成最小限定名和完整限定名供冲突时回退
-        var minimal = typeSymbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+
+        var minimal = typeSymbol.ToDisplayString(ServiceRegistrationAggregation.RegistrationTypeNameFormat);
         var full = typeSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 
         return new DisplayInfo(minimal, full, typeSymbol);
+
     }
 
 

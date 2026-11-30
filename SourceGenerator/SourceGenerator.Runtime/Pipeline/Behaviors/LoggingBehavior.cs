@@ -25,41 +25,54 @@ public sealed class LoggingBehavior : IInvocationAsyncBehavior, IInvocationBehav
     {
 
         var logger = ctx.Logger;
-        var logInfo = logger?.IsEnabled(LogLevel.Information) == true;
-        var logError = logger?.IsEnabled(LogLevel.Error) == true;
-
-        if (!logInfo && !logError)
+        if (logger is null)
         {
             return await next();
         }
 
         var startTimestamp = Stopwatch.GetTimestamp();
 
-        if (logInfo)
-        {
-            LogExecuting(ctx);
-        }
-
         try
         {
-            var result = await next();
+            if (logger.IsEnabled(LogLevel.Information))
+                LogExecuting(ctx);
+        }
+        catch (Exception)
+        {
+            // 开始日志失败时仍需执行业务调用
+        }
 
-            if (logInfo)
-            {
-                LogExecuted(ctx, result, GetElapsedMilliseconds(startTimestamp));
-            }
-
-            return result;
+        T result;
+        try
+        {
+            result = await next();
         }
         catch (Exception ex)
         {
-            if (logError)
+            try
             {
-                LogException(ctx, ex, GetElapsedMilliseconds(startTimestamp));
+                if (logger.IsEnabled(LogLevel.Error))
+                    LogException(ctx, ex, GetElapsedMilliseconds(startTimestamp));
+            }
+            catch (Exception)
+            {
+                // 异常日志失败时仍需保留原始业务异常
             }
 
             throw;
         }
+
+        try
+        {
+            if (logger.IsEnabled(LogLevel.Information))
+                LogExecuted(ctx, result, GetElapsedMilliseconds(startTimestamp));
+        }
+        catch (Exception)
+        {
+            // 完成日志失败时仍需返回业务结果
+        }
+
+        return result;
 
     }
 
@@ -70,9 +83,22 @@ public sealed class LoggingBehavior : IInvocationAsyncBehavior, IInvocationBehav
     /// <param name="context">当前调用上下文</param>
     /// <returns>Information 日志启用且允许记录返回值时返回 true</returns>
     public bool ShouldCaptureAsyncStreamItems(InvocationContext context)
-        => context.HasReturnValue
-           && context.AllowReturnSerialization
-           && context.Logger?.IsEnabled(LogLevel.Information) == true;
+    {
+
+        if (!context.HasReturnValue || !context.AllowReturnSerialization)
+            return false;
+
+        try
+        {
+            return context.Logger?.IsEnabled(LogLevel.Information) == true;
+        }
+        catch (Exception)
+        {
+            // 日志级别检查失败时跳过元素捕获并继续枚举
+            return false;
+        }
+
+    }
 
 
     /// <summary>
@@ -81,20 +107,27 @@ public sealed class LoggingBehavior : IInvocationAsyncBehavior, IInvocationBehav
     public void OnBefore(InvocationContext ctx)
     {
 
-        var logger = ctx.Logger;
-        var logInfo = logger?.IsEnabled(LogLevel.Information) == true;
-        var logError = logger?.IsEnabled(LogLevel.Error) == true;
-
-        if (!logInfo && !logError)
+        try
         {
-            return;
+            var logger = ctx.Logger;
+            var logInfo = logger?.IsEnabled(LogLevel.Information) == true;
+            var logError = logger?.IsEnabled(LogLevel.Error) == true;
+
+            if (!logInfo && !logError)
+            {
+                return;
+            }
+
+            ctx.SetFeature(new LoggingState { StartTicks = Stopwatch.GetTimestamp() });
+
+            if (logInfo)
+            {
+                LogExecuting(ctx);
+            }
         }
-
-        ctx.SetFeature(new LoggingState { StartTicks = Stopwatch.GetTimestamp() });
-
-        if (logInfo)
+        catch (Exception)
         {
-            LogExecuting(ctx);
+            // 开始日志失败时仍需执行业务调用
         }
 
     }
@@ -106,13 +139,18 @@ public sealed class LoggingBehavior : IInvocationAsyncBehavior, IInvocationBehav
     public void OnAfter(InvocationContext ctx, object? result)
     {
 
-        var logger = ctx.Logger;
-
-        if (logger?.IsEnabled(LogLevel.Information) == true)
+        try
         {
-            var st = ctx.GetFeature<LoggingState>();
-            long? durationMs = st is null ? null : GetElapsedMilliseconds(st.StartTicks);
-            LogExecuted(ctx, result, durationMs);
+            if (ctx.Logger?.IsEnabled(LogLevel.Information) == true)
+            {
+                var st = ctx.GetFeature<LoggingState>();
+                long? durationMs = st is null ? null : GetElapsedMilliseconds(st.StartTicks);
+                LogExecuted(ctx, result, durationMs);
+            }
+        }
+        catch (Exception)
+        {
+            // 完成日志失败时仍需返回业务结果
         }
 
     }

@@ -1,5 +1,7 @@
 using Application.Interface;
 using Application.Model.Authorize;
+using Application.Service.User;
+using DistributedLock;
 using IdentifierGenerator;
 using Microsoft.AspNetCore.Cryptography.KeyDerivation;
 using Microsoft.EntityFrameworkCore;
@@ -8,6 +10,7 @@ using Repository;
 using Repository.Database;
 using Repository.Database.Enums;
 using SourceGenerator.Runtime.Attributes;
+using System.Data;
 using System.Text;
 
 namespace Application.Service;
@@ -16,7 +19,7 @@ namespace Application.Service;
 /// 维护权限路由及管理员初始化数据
 /// </summary>
 [RegisterService(typeof(IAuthorizeMaintenanceService), Lifetime = ServiceLifetime.Scoped)]
-public class AuthorizeMaintenanceService(DatabaseContext db, IdService idService) : IAuthorizeMaintenanceService
+public class AuthorizeMaintenanceService(DatabaseContext db, IdService idService, IDistributedLock distLock) : IAuthorizeMaintenanceService
 {
 
     /// <summary>
@@ -63,9 +66,12 @@ public class AuthorizeMaintenanceService(DatabaseContext db, IdService idService
     public async Task<AuthorizeInitResultDto> InitializeAsync(AuthorizeSeedData seedData)
     {
 
-        await using var transaction = await db.Database.BeginTransactionAsync();
+        var phone = seedData.AdminUser.Phone.Trim();
+        await using var roleLock = await distLock.LockAsync(RoleService.AssignmentLockKey);
+        await using var phoneLock = phone.Length == 0 ? null : await UserPhoneBinding.LockAsync(distLock, phone);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
-        var adminUser = await UpsertAdminUserAsync(seedData.AdminUser);
+        var adminUser = await UpsertAdminUserAsync(seedData.AdminUser, phone);
         var adminRole = await UpsertAdminRoleAsync(seedData.AdminRole);
         var functionDict = await UpsertFunctionsAsync(seedData.Functions);
         await UpsertFunctionRoutesAsync(seedData.FunctionRoutes, functionDict);
@@ -91,11 +97,14 @@ public class AuthorizeMaintenanceService(DatabaseContext db, IdService idService
     /// 初始化管理员账号
     /// </summary>
     /// <param name="adminUser"></param>
+    /// <param name="phone">去除首尾空白的管理员手机号</param>
     /// <returns></returns>
-    private async Task<Repository.Database.User> UpsertAdminUserAsync(AdminUserSeedItem adminUser)
+    private async Task<Repository.Database.User> UpsertAdminUserAsync(AdminUserSeedItem adminUser, string phone)
     {
 
         var user = await db.User.IgnoreQueryFilters().FirstOrDefaultAsync(t => t.UserName == adminUser.UserName);
+        if (phone.Length != 0)
+            await UserPhoneBinding.EnsureAvailableAsync(db, phone, user?.Id);
 
         if (user == null)
         {
@@ -109,7 +118,7 @@ public class AuthorizeMaintenanceService(DatabaseContext db, IdService idService
 
         user.Name = adminUser.Name;
         user.UserName = adminUser.UserName;
-        user.Phone = adminUser.Phone;
+        user.Phone = phone;
         user.Email = adminUser.Email;
         user.Password = Convert.ToBase64String(KeyDerivation.Pbkdf2(adminUser.Password, Encoding.UTF8.GetBytes(user.Id.ToString()), KeyDerivationPrf.HMACSHA256, 1000, 32));
         user.DeleteTime = null;

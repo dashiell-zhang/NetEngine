@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Repository;
 using Repository.Database;
 using SourceGenerator.Runtime.Attributes;
+using System.Data;
 using System.Globalization;
 using System.Text;
 
@@ -54,40 +55,20 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
     /// <returns></returns>
     public async Task<bool> EditUserPhoneBySmsAsync(long actorUserId, EditUserPhoneBySmsDto request)
     {
-        string key = "VerifyPhone_" + request.NewPhone;
 
+        var phone = UserPhoneBinding.RequirePhone(request.NewPhone);
+        string key = "VerifyPhone_" + phone;
         var code = await distributedCache.GetStringAsync(key);
-
-        if (string.IsNullOrEmpty(code) == false && code == request.SmsCode)
-        {
-            var user = await db.User.Where(t => t.Id == actorUserId).FirstOrDefaultAsync();
-
-            if (user != null)
-            {
-                var checkPhone = await db.User.Where(t => t.Id != actorUserId && t.Phone == request.NewPhone).CountAsync();
-
-                if (checkPhone == 0)
-                {
-                    user.Phone = request.NewPhone;
-
-                    await db.SaveChangesAsync();
-
-                    return true;
-                }
-                else
-                {
-                    throw new CustomException("手机号已被其他账户绑定");
-                }
-            }
-            else
-            {
-                throw new CustomException("账户不存在");
-            }
-        }
-        else
-        {
+        if (string.IsNullOrEmpty(code) || code != request.SmsCode)
             throw new CustomException("短信验证码错误");
-        }
+
+        await using var phoneLock = await UserPhoneBinding.LockAsync(distLock, phone);
+        var user = await db.User.FirstOrDefaultAsync(t => t.Id == actorUserId) ?? throw new CustomException("账户不存在");
+        await UserPhoneBinding.EnsureAvailableAsync(db, phone, actorUserId);
+        user.Phone = phone;
+        await db.SaveChangesAsync();
+        return true;
+
     }
 
 
@@ -161,6 +142,41 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
 
 
     /// <summary>
+    /// 解析并去重用户表单中选择的角色
+    /// </summary>
+    private static HashSet<long> ParseSelectedRoleIds(string[] selectedIds)
+    {
+
+        if (selectedIds is not { Length: > 0 })
+            throw new CustomException("至少选择一个角色");
+
+        HashSet<long> roleIds = [];
+        foreach (var value in selectedIds)
+        {
+            if (!long.TryParse(value, out var roleId))
+                throw new CustomException("所选角色无效，请重新选择");
+
+            roleIds.Add(roleId);
+        }
+
+        return roleIds;
+
+    }
+
+
+    /// <summary>
+    /// 确认所选角色均存在且未被软删除
+    /// </summary>
+    private async Task EnsureActiveRolesAsync(long[] roleIds)
+    {
+
+        if (await db.Role.CountAsync(t => roleIds.Contains(t.Id)) != roleIds.Length)
+            throw new CustomException("所选角色不存在或已删除，请重新选择");
+
+    }
+
+
+    /// <summary>
     /// 创建用户
     /// </summary>
     /// <param name="actorUserId">行为发起人用户ID</param>
@@ -168,6 +184,8 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
     /// <returns></returns>
     public async Task<long?> CreateUserAsync(long actorUserId, EditUserDto createUser)
     {
+
+        await using var roleLock = await distLock.LockAsync(RoleService.AssignmentLockKey);
         string key = "userName:" + createUser.UserName.ToLower();
 
         await using (var handle = await distLock.TryLockAsync(key))
@@ -178,14 +196,19 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
 
                 if (isHaveUserName == false)
                 {
-                    var roleIds = createUser.RoleIds.Select(t => long.Parse(t)).ToList();
+                    var roleIds = ParseSelectedRoleIds(createUser.RoleIds);
+                    var phone = UserPhoneBinding.RequirePhone(createUser.Phone);
+                    await using var phoneLock = await UserPhoneBinding.LockAsync(distLock, phone);
+                    await UserPhoneBinding.EnsureAvailableAsync(db, phone);
+                    await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+                    await EnsureActiveRolesAsync([.. roleIds]);
 
                     Repository.Database.User user = new()
                     {
                         Id = idService.GetId(),
                         Name = createUser.Name,
                         UserName = createUser.UserName,
-                        Phone = createUser.Phone
+                        Phone = phone
                     };
                     user.Password = Convert.ToBase64String(KeyDerivation.Pbkdf2(createUser.Password, Encoding.UTF8.GetBytes(user.Id.ToString()), KeyDerivationPrf.HMACSHA256, 1000, 32));
                     user.CreateUserId = actorUserId;
@@ -208,6 +231,7 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
 
                     await db.SaveChangesAsync();
 
+                    await transaction.CommitAsync();
                     return user.Id;
                 }
             }
@@ -225,6 +249,8 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
     /// <returns></returns>
     public async Task<bool> UpdateUserAsync(long actorUserId, long targetUserId, EditUserDto updateUser)
     {
+
+        await using var roleLock = await distLock.LockAsync(RoleService.AssignmentLockKey);
         string key = "userName:" + updateUser.UserName.ToLower();
 
         await using (var handle = await distLock.TryLockAsync(key))
@@ -235,17 +261,21 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
 
                 if (!isHaveUserName)
                 {
-                    var roleIds = updateUser.RoleIds.Select(t => long.Parse(t)).ToList();
-
                     var user = await db.User.Where(t => t.Id == targetUserId).FirstOrDefaultAsync();
 
                     if (user != null)
                     {
+                        var roleIds = ParseSelectedRoleIds(updateUser.RoleIds);
+                        var phone = UserPhoneBinding.RequirePhone(updateUser.Phone);
+                        await using var phoneLock = await UserPhoneBinding.LockAsync(distLock, phone);
+                        await UserPhoneBinding.EnsureAvailableAsync(db, phone, targetUserId);
+                        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+                        await EnsureActiveRolesAsync([.. roleIds]);
                         user.UpdateUserId = actorUserId;
 
                         user.Name = updateUser.Name;
                         user.UserName = updateUser.UserName;
-                        user.Phone = updateUser.Phone;
+                        user.Phone = phone;
                         user.Email = updateUser.Email;
 
                         if (updateUser.Password != "default")
@@ -257,11 +287,7 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
 
                         foreach (var item in roleList)
                         {
-                            if (roleIds.Contains(item.RoleId))
-                            {
-                                roleIds.Remove(item.RoleId);
-                            }
-                            else
+                            if (!roleIds.Remove(item.RoleId))
                             {
                                 item.DeleteTime = DateTimeOffset.UtcNow;
                                 item.DeleteUserId = actorUserId;
@@ -282,6 +308,7 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
                         }
 
                         await db.SaveChangesAsync();
+                        await transaction.CommitAsync();
 
                         return true;
                     }
@@ -298,24 +325,37 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
 
 
     /// <summary>
-    /// 删除用户
+    /// 软删除用户及其有效角色关联
     /// </summary>
     /// <param name="actorUserId">行为发起人用户ID</param>
     /// <param name="targetUserId">目标用户ID</param>
     /// <returns></returns>
     public async Task<bool> DeleteUserAsync(long actorUserId, long targetUserId)
     {
+
+        await using var roleLock = await distLock.LockAsync(RoleService.AssignmentLockKey);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         var user = await db.User.Where(t => t.Id == targetUserId).FirstOrDefaultAsync();
 
         if (user != null)
         {
-            user.DeleteTime = DateTimeOffset.UtcNow;
+            var assignments = await db.UserRole.Where(t => t.UserId == targetUserId).ToListAsync();
+            var deleteTime = DateTimeOffset.UtcNow;
+            user.DeleteTime = deleteTime;
             user.DeleteUserId = actorUserId;
 
+            foreach (var assignment in assignments)
+            {
+                assignment.DeleteTime = deleteTime;
+                assignment.DeleteUserId = actorUserId;
+            }
+
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
         }
 
         return true;
+
     }
 
 
@@ -411,6 +451,17 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
     /// <returns></returns>
     public async Task<bool> SetUserRoleAsync(long actorUserId, SetUserRoleDto setUserRole)
     {
+
+        await using var roleLock = await distLock.LockAsync(RoleService.AssignmentLockKey);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        if (setUserRole.IsCheck)
+        {
+            if (!await db.User.AnyAsync(t => t.Id == setUserRole.UserId))
+                throw new CustomException("用户不存在或已删除，无法分配角色");
+
+            await EnsureActiveRolesAsync([setUserRole.RoleId]);
+        }
+
         var userRole = await db.UserRole.Where(t => t.RoleId == setUserRole.RoleId && t.UserId == setUserRole.UserId).FirstOrDefaultAsync();
 
         if (setUserRole.IsCheck)
@@ -441,6 +492,7 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
             }
         }
 
+        await transaction.CommitAsync();
         return true;
 
     }

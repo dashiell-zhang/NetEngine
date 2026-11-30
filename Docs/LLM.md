@@ -56,13 +56,21 @@ builder.Services.AddLlmClientFactory();
 
 编辑页的“调用测试”使用当前草稿和已启用的模型配置。正式业务调用使用已保存并启用的应用配置。
 
+测试时，可选参数留空会省略该参数，模板保留原占位符。勾选“留空时传空字符串”可将占位符替换为空字符串。决策请求预览使用相同规则。
+
+调用测试时，后端等待模型响应最多 120 秒，管理端等待整个请求最多 135 秒。超时后页面提示“模型调用超时，请重试”。关闭编辑框或切换草稿会取消当前测试。
+
+测试聊天应用时，若供应商返回 HTTP 错误，页面会显示供应商的状态码。遇到 401 时检查模型配置中的 API Key，遇到 429 时检查配额或稍后重试。
+
+对 Chat 和 Responses 协议，需要向供应商传递用户标识时，在 `ExtraBodyJson` 中设置 `user`。调用测试和正式调用都只在配置该字段时发送它。
+
 ### 模型配置
 
 | 字段 | 说明 |
 |---|---|
 | `Name` | 管理后台显示名称 |
 | `ModelId` | 传给供应商的实际模型标识 |
-| `Endpoint` | 完整请求地址，不是只有域名的 Base URL |
+| `Endpoint` | 模型接口的完整 HTTP 或 HTTPS 地址，需包含主机名及供应商要求的路径，例如 `http://localhost:8080/v1/chat/completions` |
 | `ApiKey` | 模型服务接口密钥 |
 | `ProtocolType` | 请求协议类型 |
 | `IsEnable` | 是否允许解析和调用该模型 |
@@ -111,6 +119,7 @@ System 和 User 模板都支持以下占位符：
 - `{{name}}`：可选参数
 - `{{*question}}`：必填参数，`*` 写在参数名前
 - `|` 后内容是参数备注，用于管理页面展示；提供参数值时，整个占位符连同备注一起被替换
+- 同一应用的模板可重复引用同一拼写的参数。若同时出现 `{{Topic}}` 和 `{{*topic}}`，保存、测试和正式调用都会报错并列出两个名字。传入的参数字典中也不能同时包含仅大小写不同的两个键
 - 参数名不能包含空白、`{`、`}` 或 `|`
 
 例如：
@@ -169,6 +178,8 @@ public class ArticleSummaryService(ILlmInvokeService llmInvokeService)
 
 返回值来自响应中第一条 Choice 的消息文本；供应商没有返回 Choice 时结果为 `null`
 
+使用 Chat Completions 或 Responses 协议时，模型给出的拒绝说明也作为助手回复文本返回。流式调用按收到的顺序返回正文和拒绝说明的分片。Chat Completions 的同一条消息或分片同时包含两者时，先返回正文，再接上拒绝说明
+
 ### 获取完整响应
 
 需要模型名称、响应 ID、结束原因或 Token 用量时使用 `ChatAsync`：
@@ -192,7 +203,7 @@ var responseId = response.Id;
 
 - `Model`：供应商实际返回的模型名称
 - `Choices`：候选内容和结束原因
-- `Usage`：输入、输出和总 Token 数，供应商未返回时可能为空
+- `Usage`：输入、输出和总 Token 数，供应商未返回时可能为空。Anthropic 的 `PromptTokens` 包含未缓存输入、缓存读取和缓存写入三部分，`TotalTokens` 再加上输出 Token 数
 - `Id`：供应商请求或响应标识
 
 ### 流式调用
@@ -206,7 +217,7 @@ await foreach (var chunk in llmInvokeService
     .ChatStreamAsync(actorUserId, "article-summary", parameters, cancellationToken)
     .WithCancellation(cancellationToken))
 {
-    var delta = chunk.Choices.FirstOrDefault()?.Delta?.Content;
+    var delta = chunk.Choices.FirstOrDefault(choice => choice.Index == 0)?.Delta.Content;
     if (!string.IsNullOrEmpty(delta))
     {
         result.Append(delta);
@@ -216,7 +227,9 @@ await foreach (var chunk in llmInvokeService
 
 `ChatStreamAsync` 只负责从上游模型服务读取并转换增量分片，不会自动把当前 WebAPI 响应变成 SSE。Controller 需要根据自己的接口协议决定是逐块输出、返回 `IAsyncEnumerable`，还是像上例一样聚合为完整文本
 
-消费方应把请求的 `CancellationToken` 传入服务并传给 `WithCancellation`。提前停止枚举、客户端取消或流中途异常都会结束上游读取
+消费方应把请求的 `CancellationToken` 传入服务并传给 `WithCancellation`。读取期间取消会抛出 `OperationCanceledException`；若在处理分片时取消，下一次读取会抛出该异常。主动 `break` 会结束枚举并释放上游响应
+
+Chat Completions 流收到 `[DONE]` 时正常结束。单个候选的 `finish_reason` 只表示该候选结束，后续仍可收到其他候选或用量分片。Responses 流的结束标记是 `response.completed` 或 `[DONE]`，Anthropic 流的结束标记是 `message_stop`。如果在对应协议的结束标记之前读到响应体末尾，枚举会抛出 `EndOfStreamException`
 
 ## Jev 结构化决策
 
@@ -343,7 +356,7 @@ foreach (var question in questions)
 
 ## ExtraBodyJson
 
-聊天应用的 `ExtraBodyJson` 必须是 JSON 对象，用于向当前协议请求体根节点追加参数，例如：
+聊天应用的 `ExtraBodyJson` 必须是 JSON 对象，用于向当前协议请求体根节点追加参数。同一对象内的字段名必须唯一，嵌套对象也遵循此规则。例如：
 
 ```json
 {
@@ -355,6 +368,7 @@ foreach (var question in questions)
 字段名称和含义由当前供应商及协议决定：
 
 - Chat 兼容协议通常使用 `temperature`、`max_tokens` 等字段
+- Chat Completions 应用可在 `ExtraBodyJson` 中配置 `{"stream_options":{"include_usage":true}}` 获取流式 Token 用量。`stream_options` 仅随流式请求发送
 - Responses 协议可能使用 `temperature`、`max_output_tokens` 等字段
 - Anthropic 使用 `max_tokens`；未提供时当前客户端默认使用 `4096`
 
@@ -366,7 +380,7 @@ foreach (var question in questions)
 | Responses | `model`、`input`、`stream` |
 | Anthropic | `model`、`messages`、`stream`，存在 System 提示词时还包括 `system` |
 
-发生字段冲突时会抛出 `InvalidOperationException`。管理端保存应用时只校验它是不是 JSON 对象，具体字段是否被供应商支持要通过“测试调用”确认
+发生字段冲突时会抛出 `InvalidOperationException`。管理端保存应用时校验 JSON 对象格式。“调用测试”可验证普通请求的参数，流式参数需通过 `ChatStreamAsync` 验证
 
 ## 对话记录
 
@@ -380,13 +394,13 @@ foreach (var question in questions)
 
 决策记录的 `SystemContent` 为空，`UserContent` 保存实际请求 JSON，`AssistantContent` 保存供应商响应原文。草稿测试仅在页面显示结果。
 
-非流式聊天调用记录第一条 Choice 的文本。流式调用必须自然结束枚举，并且过程中至少收到一个带非空 `FinishReason` 的分片，才会保存；即使已经看到结束分片，调用方立即 `break` 也不会执行枚举循环之后的保存逻辑。提前停止枚举或上游没有返回结束原因时不会保存
+非流式聊天调用记录第一条 Choice 的文本。流式调用向调用方返回全部候选，会话记录只拼接 `Index == 0` 的文本。该候选收到非空白的 `FinishReason` 且调用方自然结束枚举后，才会保存记录
 
 保存对话失败会记录错误日志，但不会让已经成功的模型响应失败；请求取消导致的保存取消仍会继续向上抛出
 
 聊天和决策的会话记录使用独立的业务写上下文保存。调用方自行决定何时提交业务修改，即使业务事务随后回滚，已保存的会话记录也会保留。
 
-可以在管理端 `/operations/llmconversation` 查询对话记录。记录中保存的是完整渲染内容，设计提示词和传入参数时应考虑这些内容是否适合持久化
+可以在管理端 `/operations/llmconversation` 查询对话记录。删除 LLM 应用后，历史会话仍可按应用名称、Code 或会话内容检索。记录中保存的是完整渲染内容，设计提示词和传入参数时应考虑这些内容是否适合持久化
 
 ## 错误和调用边界
 
@@ -399,6 +413,7 @@ foreach (var question in questions)
 - 关联模型未启用、已删除或配置缺失
 - Endpoint、ApiKey、ModelId 无效
 - 供应商返回非成功 HTTP 状态、无效 JSON 或异常流事件
+- Responses 协议报告 `failed` 或 `incomplete` 时，普通调用和流式调用都会抛出 `InvalidOperationException`。`failed` 异常包含平台提供的错误消息和错误码，`incomplete` 异常包含平台提供的未完成原因
 - HTTP 请求阶段超时，或调用方的取消令牌触发；流式响应体的总读取时限需要调用方单独设置
 
 当前实现没有内置重试。模型调用会产生外部费用，调用方增加重试前应明确超时、重复请求和供应商计费语义

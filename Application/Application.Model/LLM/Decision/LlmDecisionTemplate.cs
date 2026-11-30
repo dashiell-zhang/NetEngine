@@ -1,27 +1,19 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 
 namespace Application.Model.LLM.Decision;
 
 /// <summary>
 /// 管理端预览与服务端调用共用的决策请求模板
 /// </summary>
-public static partial class LlmDecisionTemplate
+public static class LlmDecisionTemplate
 {
 
     /// <summary>
     /// 保留中文的编辑和预览格式
     /// </summary>
     public static JsonSerializerOptions DisplayOptions { get; } = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-
-
-    /// <summary>
-    /// 匹配文本参数、必填标记和参数说明
-    /// </summary>
-    [GeneratedRegex(@"\{\{\s*(?<required>\*)?\s*(?<key>[^{}|\s]+)\s*(?:\|\s*(?<comment>[^{}]*?))?\s*\}\}")]
-    public static partial Regex PlaceholderPattern();
 
 
     /// <summary>
@@ -40,6 +32,10 @@ public static partial class LlmDecisionTemplate
                 ?? throw new InvalidOperationException("决策请求模板必须是 JSON 对象");
             ValidateQuestionTypes(root);
             removedModel = root.Remove("model");
+            var placeholders = LlmTemplateParameters.Read(TextValues(root).Select(node => node.GetValue<string>()));
+            if (LlmTemplateParameters.FindNameConflict(placeholders.Keys) is string error)
+                throw new InvalidOperationException(error);
+
             return root;
         }
         catch (JsonException ex)
@@ -85,7 +81,7 @@ public static partial class LlmDecisionTemplate
         {
             foreach (var (key, child) in obj)
             {
-                if (PlaceholderPattern().IsMatch(key))
+                if (LlmTemplateParameters.PlaceholderPattern().IsMatch(key))
                 {
                     throw new InvalidOperationException("占位符只能写在文本值中，不能用作字段名或问题标识");
                 }
@@ -119,15 +115,18 @@ public static partial class LlmDecisionTemplate
     public static void Render(JsonObject root, IReadOnlyDictionary<string, string> parameters)
     {
 
+        if (LlmTemplateParameters.FindNameConflict(parameters.Keys) is string error)
+            throw new InvalidOperationException(error);
+
         var values = new Dictionary<string, string>(parameters, StringComparer.OrdinalIgnoreCase);
         foreach (var node in TextValues(root).ToList())
         {
             var text = node.GetValue<string>();
-            if (!PlaceholderPattern().IsMatch(text))
+            if (!LlmTemplateParameters.PlaceholderPattern().IsMatch(text))
             {
                 continue;
             }
-            var rendered = PlaceholderPattern().Replace(text, match =>
+            var rendered = LlmTemplateParameters.PlaceholderPattern().Replace(text, match =>
             {
                 var key = match.Groups["key"].Value;
                 var found = values.TryGetValue(key, out var value);

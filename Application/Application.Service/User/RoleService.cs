@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Repository;
 using Repository.Database;
 using SourceGenerator.Runtime.Attributes;
+using System.Data;
 
 namespace Application.Service.User;
 
@@ -19,6 +20,13 @@ namespace Application.Service.User;
 public class RoleService(DatabaseContext db, IdService idService, IDistributedLock distLock) : IRoleService
 {
 
+    /// <summary>
+    /// 角色分配与删除共用的锁键，一次分配可以包含多个角色
+    /// </summary>
+    internal const string AssignmentLockKey = "User:RoleAssignments";
+
+
+    /// <summary>
     /// 获取角色列表
     /// </summary>
     /// <param name="request"></param>
@@ -151,28 +159,30 @@ public class RoleService(DatabaseContext db, IdService idService, IDistributedLo
 
 
     /// <summary>
-    /// 删除角色
+    /// 软删除没有有效用户关联的角色
     /// </summary>
     /// <param name="id"></param>
     /// <returns></returns>
     public async Task<bool> DeleteRoleAsync(long id)
     {
-        var isHaveUser = await db.UserRole.Where(t => t.RoleId == id).FirstOrDefaultAsync();
 
-        if (isHaveUser != null)
+        await using var roleLock = await distLock.LockAsync(AssignmentLockKey);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        var role = await db.Role.FirstOrDefaultAsync(t => t.Id == id);
+        if (role == null)
+            return true;
+
+        if (await db.UserRole.AnyAsync(t => t.RoleId == id && t.User.DeleteTime == null))
         {
             throw new CustomException("当前角色下存在人员信息，无法删除！");
         }
 
-        var role = await db.Role.Where(t => t.Id == id).FirstOrDefaultAsync();
-
-        if (role != null)
-        {
-            role.DeleteTime = DateTimeOffset.UtcNow;
-            await db.SaveChangesAsync();
-        }
+        role.DeleteTime = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         return true;
+
     }
 
 

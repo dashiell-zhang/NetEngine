@@ -1,4 +1,5 @@
 using Application.Interface.LLM;
+using Application.Model.LLM;
 using Application.Model.LLM.LlmApp;
 using Application.Model.Shared;
 using Common;
@@ -11,9 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Repository;
 using Repository.Database;
 using SourceGenerator.Runtime.Attributes;
-using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
+using System.Net;
 
 namespace Application.Service.LLM;
 
@@ -21,11 +20,8 @@ namespace Application.Service.LLM;
 /// LLM 应用配置服务
 /// </summary>
 [RegisterService(typeof(ILlmAppService), Lifetime = ServiceLifetime.Scoped)]
-public partial class LlmAppService(DatabaseContext db, IdService idService, ILlmClientFactory llmClientFactory, ILlmModelConfigResolver configResolver, IDistributedLock distributedLock) : ILlmAppService
+public class LlmAppService(DatabaseContext db, IdService idService, ILlmClientFactory llmClientFactory, ILlmModelConfigResolver configResolver, IDistributedLock distributedLock) : ILlmAppService
 {
-
-    private static readonly Regex PlaceholderRegex = KeyRegex();
-
 
     /// <summary>
     /// 获取 LLM 应用配置列表
@@ -103,7 +99,7 @@ public partial class LlmAppService(DatabaseContext db, IdService idService, ILlm
         var name = createLlmApp.Name.Trim();
         var promptTemplate = createLlmApp.PromptTemplate.Trim();
 
-        ValidateExtraBodyJson(createLlmApp.ExtraBodyJson);
+        LlmExtraBody.Parse(createLlmApp.ExtraBodyJson);
 
         await using var lockHandle = await distributedLock.TryLockAsync("llm:app:code:" + code);
         if (lockHandle == null)
@@ -168,7 +164,7 @@ public partial class LlmAppService(DatabaseContext db, IdService idService, ILlm
         var name = updateLlmApp.Name.Trim();
         var promptTemplate = updateLlmApp.PromptTemplate.Trim();
 
-        ValidateExtraBodyJson(updateLlmApp.ExtraBodyJson);
+        LlmExtraBody.Parse(updateLlmApp.ExtraBodyJson);
 
         await using var lockHandle = await distributedLock.TryLockAsync("llm:app:code:" + code);
         if (lockHandle == null)
@@ -232,11 +228,10 @@ public partial class LlmAppService(DatabaseContext db, IdService idService, ILlm
     /// <summary>
     /// 调用测试（不依赖数据库保存）
     /// </summary>
-    /// <param name="actorUserId">行为发起人用户ID</param>
     /// <param name="request">LLM 应用测试内容</param>
     /// <param name="cancellationToken">取消令牌</param>
     /// <returns>LLM 应用测试结果</returns>
-    public async Task<TestLlmAppResultDto> TestLlmAppAsync(long actorUserId, TestLlmAppRequestDto request, CancellationToken cancellationToken = default)
+    public async Task<TestLlmAppResultDto> TestLlmAppAsync(TestLlmAppRequestDto request, CancellationToken cancellationToken = default)
     {
 
         var config = await configResolver.GetConfigAsync(request.LlmModelId, cancellationToken)
@@ -247,13 +242,10 @@ public partial class LlmAppService(DatabaseContext db, IdService idService, ILlm
             throw new CustomException("待调用的内容模板不能为空");
         }
 
-        var parameters = request.Parameters == null
-            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            : new Dictionary<string, string>(request.Parameters, StringComparer.OrdinalIgnoreCase);
-
+        var extraBody = request.ExtraBody is { } body ? LlmExtraBody.Read(body) : null;
         if (config.ProtocolType == (int)LlmProtocolType.SystemOne)
         {
-            var decisionRequest = LlmDecisionSupport.CreateRequest(request.PromptTemplate, request.SystemPromptTemplate, request.ExtraBody == null ? null : JsonSerializer.Serialize(request.ExtraBody), parameters);
+            var decisionRequest = LlmDecisionSupport.CreateRequest(request.PromptTemplate, request.SystemPromptTemplate, request.ExtraBody?.GetRawText(), request.Parameters ?? []);
             DecisionResponse decision;
             try
             {
@@ -277,25 +269,13 @@ public partial class LlmAppService(DatabaseContext db, IdService idService, ILlm
             };
         }
 
-        var requiredKeys = ExtractRequiredKeys(request.SystemPromptTemplate)
-            .Concat(ExtractRequiredKeys(request.PromptTemplate))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        if (request.Parameters != null && LlmTemplateParameters.FindNameConflict(request.Parameters.Keys) is string error)
+            throw new CustomException(error);
 
-        if (requiredKeys.Count != 0)
-        {
-            var missing = requiredKeys
-                .Where(k => !parameters.TryGetValue(k, out var v) || string.IsNullOrWhiteSpace(v))
-                .ToList();
-
-            if (missing.Count != 0)
-            {
-                throw new CustomException("必传参数未填写: " + string.Join("、", missing));
-            }
-        }
-
-        var systemPrompt = RenderTemplate(request.SystemPromptTemplate, parameters);
-        var prompt = RenderTemplate(request.PromptTemplate, parameters) ?? string.Empty;
+        var parameters = new Dictionary<string, string>(request.Parameters ?? [], StringComparer.OrdinalIgnoreCase);
+        LlmChatTemplate.Validate(request.SystemPromptTemplate, request.PromptTemplate, parameters);
+        var systemPrompt = LlmChatTemplate.Render(request.SystemPromptTemplate, parameters);
+        var prompt = LlmChatTemplate.Render(request.PromptTemplate, parameters);
 
         var client = llmClientFactory.CreateClient(config);
         List<ChatMessage> messages = [];
@@ -307,13 +287,21 @@ public partial class LlmAppService(DatabaseContext db, IdService idService, ILlm
 
         messages.Add(new ChatMessage(ChatRole.User, prompt));
 
-        var resp = await client.ChatAsync(
-            new ChatRequest(
-                config.ModelId,
-                messages,
-                actorUserId.ToString(),
-                request.ExtraBody),
-            cancellationToken);
+        ChatResponse resp;
+        try
+        {
+            resp = await client.ChatAsync(new ChatRequest(config.ModelId, messages, ExtraBody: extraBody), cancellationToken);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode status)
+        {
+            var message = status switch
+            {
+                HttpStatusCode.Unauthorized => "模型供应商认证失败（HTTP 401），请检查 API Key",
+                HttpStatusCode.TooManyRequests => "模型供应商限制了请求（HTTP 429），请检查配额或稍后重试",
+                _ => $"模型供应商调用失败（HTTP {(int)status}）"
+            };
+            throw new CustomException(message, ex);
+        }
 
         var content = resp.Choices.FirstOrDefault()?.Message.Content;
 
@@ -332,71 +320,6 @@ public partial class LlmAppService(DatabaseContext db, IdService idService, ILlm
                 }
         };
     }
-
-
-    /// <summary>
-    /// 渲染提示词模板
-    /// </summary>
-    private static string? RenderTemplate(string? template, IReadOnlyDictionary<string, string> parameters)
-    {
-
-        if (template == null)
-        {
-            return null;
-        }
-
-        if (template.Length == 0)
-        {
-            return template;
-        }
-
-        return PlaceholderRegex.Replace(template, m =>
-        {
-            var key = m.Groups["key"].Value;
-            if (string.IsNullOrWhiteSpace(key))
-            {
-                return m.Value;
-            }
-
-            if (parameters.TryGetValue(key, out var value))
-            {
-                return value ?? string.Empty;
-            }
-
-            return m.Value;
-        });
-    }
-
-
-    /// <summary>
-    /// 提取必填占位参数
-    /// </summary>
-    private static IEnumerable<string> ExtractRequiredKeys(string? template)
-    {
-
-        if (string.IsNullOrWhiteSpace(template))
-        {
-            yield break;
-        }
-
-        foreach (Match m in PlaceholderRegex.Matches(template))
-        {
-            if (!m.Groups["required"].Success)
-            {
-                continue;
-            }
-
-            var key = m.Groups["key"].Value?.Trim();
-            if (!string.IsNullOrWhiteSpace(key))
-            {
-                yield return key;
-            }
-        }
-    }
-
-
-    [GeneratedRegex(@"\{\{\s*(?<required>\*)?\s*(?<key>[^{}|\s]+)\s*(?:\|\s*(?<comment>[^{}]*?))?\s*\}\}", RegexOptions.Compiled)]
-    private static partial Regex KeyRegex();
 
 
     /// <summary>
@@ -424,31 +347,4 @@ public partial class LlmAppService(DatabaseContext db, IdService idService, ILlm
 
     }
 
-
-    /// <summary>
-    /// 校验额外请求体 JSON
-    /// </summary>
-    private static void ValidateExtraBodyJson(string? extraBodyJson)
-    {
-
-        if (string.IsNullOrWhiteSpace(extraBodyJson))
-        {
-            return;
-        }
-
-        JsonNode? node;
-        try
-        {
-            node = JsonNode.Parse(extraBodyJson);
-        }
-        catch
-        {
-            throw new CustomException("ExtraBodyJson 不是合法的 JSON");
-        }
-
-        if (node is not JsonObject)
-        {
-            throw new CustomException("ExtraBodyJson 必须是 JSON 对象（例如 {\"enable_thinking\":true}）");
-        }
-    }
 }

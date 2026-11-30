@@ -39,7 +39,7 @@ public class ScheduleTaskInfo
 
 
     /// <summary>
-    /// 最后一次执行时间
+    /// 计算下一个 Cron 触发点的时间基准
     /// </summary>
     public DateTimeOffset? LastTime { get; set; }
 

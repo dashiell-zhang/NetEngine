@@ -15,6 +15,29 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
 {
 
     /// <summary>
+    /// 按 Redis 时间清理过期租约，申请时检查总数，续期时检查所有权
+    /// </summary>
+    private const string UpdateLeaseScript = """
+        local key = KEYS[1]
+        local owner = ARGV[1]
+        local time = redis.call('TIME')
+        local now = time[1] * 1000 + math.floor(time[2] / 1000)
+        redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
+
+        if ARGV[3] then
+            if redis.call('ZCARD', key) >= tonumber(ARGV[3]) then return 0 end
+        elseif not redis.call('ZSCORE', key, owner) then
+            return 0
+        end
+
+        redis.call('ZADD', key, now + tonumber(ARGV[2]), owner)
+        local latest = redis.call('ZREVRANGE', key, 0, 0, 'WITHSCORES')
+        redis.call('PEXPIREAT', key, latest[2])
+        return 1
+        """;
+
+
+    /// <summary>
     /// Redis 连接复用实例
     /// </summary>
     private readonly Lazy<Task<ConnectionMultiplexer>> connectionMultiplexer;
@@ -76,7 +99,7 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
 
         try
         {
-            var renewalTask = redisLockHandle.Database.LockExtendAsync(redisLockHandle.LockKey, redisLockHandle.LockValue, expiry);
+            var renewalTask = UpdateLeaseAsync(redisLockHandle.Database, redisLockHandle.LockKey, redisLockHandle.LockValue, expiry, null);
 
             try
             {
@@ -119,7 +142,7 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
 
 
     /// <summary>
-    /// 等待并获取指定名称的 Redis 锁
+    /// 立即尝试获取指定名称的 Redis 锁，竞争失败时在等待期限内重试
     /// </summary>
     /// <param name="key">锁名称</param>
     /// <param name="expiry">失效时长和最长等待时长</param>
@@ -137,29 +160,27 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
         var keyMd5 = redisSetting.InstanceName + Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(key)));
         var database = (await WaitForConnectionAsync(cancellationToken)).GetDatabase();
 
-        while (true)
+        do
         {
-            for (int i = 0; i < semaphore; i++)
+            var handle = await TryTakeAsync(database, keyMd5, expiry, semaphore, cancellationToken);
+            if (handle is not null)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var tempKey = keyMd5 + " " + i;
-                var lockValue = CreateLockValue();
-
-                if (await TryTakeAsync(database, tempKey, lockValue, expiry, cancellationToken))
-                {
-                    return new RedisLockHandle(database, tempKey, lockValue, logger);
-                }
+                return handle;
             }
 
             var remaining = expiry - Stopwatch.GetElapsedTime(startTimestamp);
             if (remaining <= TimeSpan.Zero)
             {
-                throw new TimeoutException("获取锁" + key + "超时失败");
+                break;
             }
 
             var retryDelay = remaining < TimeSpan.FromMilliseconds(100) ? remaining : TimeSpan.FromMilliseconds(100);
             await Task.Delay(retryDelay, cancellationToken);
         }
+        while (Stopwatch.GetElapsedTime(startTimestamp) < expiry);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        throw new TimeoutException("获取锁" + key + "超时失败");
 
     }
 
@@ -181,19 +202,7 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
         var keyMd5 = redisSetting.InstanceName + Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(key)));
         var database = (await WaitForConnectionAsync(cancellationToken)).GetDatabase();
 
-        for (int i = 0; i < semaphore; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var tempKey = keyMd5 + " " + i;
-            var lockValue = CreateLockValue();
-
-            if (await TryTakeAsync(database, tempKey, lockValue, expiry, cancellationToken))
-            {
-                return new RedisLockHandle(database, tempKey, lockValue, logger);
-            }
-        }
-
-        return null;
+        return await TryTakeAsync(database, keyMd5, expiry, semaphore, cancellationToken);
 
     }
 
@@ -226,24 +235,42 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
     /// </summary>
     /// <param name="database">Redis 数据库</param>
     /// <param name="lockKey">锁键</param>
-    /// <param name="lockValue">锁所有权值</param>
     /// <param name="expiry">锁租约时长</param>
+    /// <param name="semaphore">本次申请使用的并发上限</param>
     /// <param name="cancellationToken">取消锁获取的令牌</param>
-    /// <returns>是否成功获取锁</returns>
-    private async Task<bool> TryTakeAsync(IDatabase database, string lockKey, string lockValue, TimeSpan expiry, CancellationToken cancellationToken)
+    /// <returns>本次取得的租约句柄或空值</returns>
+    private async Task<RedisLockHandle?> TryTakeAsync(IDatabase database, string lockKey, TimeSpan expiry, int semaphore, CancellationToken cancellationToken)
     {
 
-        var takeTask = database.LockTakeAsync(lockKey, lockValue, expiry);
+        cancellationToken.ThrowIfCancellationRequested();
+        var lockValue = CreateLockValue();
+        var takeTask = UpdateLeaseAsync(database, lockKey, lockValue, expiry, semaphore);
 
         try
         {
-            return await takeTask.WaitAsync(cancellationToken);
+            return await takeTask.WaitAsync(cancellationToken) ? new RedisLockHandle(database, lockKey, lockValue, logger) : null;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _ = ReleaseCanceledTakeAsync(takeTask, database, lockKey, lockValue);
             throw;
         }
+
+    }
+
+
+    /// <summary>
+    /// 原子写入持有者的到期时间，传入上限时申请新租约，省略时仅续期已有租约
+    /// </summary>
+    private static async Task<bool> UpdateLeaseAsync(IDatabase database, string lockKey, string lockValue, TimeSpan expiry, int? semaphore)
+    {
+
+        if (expiry <= TimeSpan.Zero)
+            return false;
+
+        var milliseconds = (long)Math.Ceiling(expiry.TotalMilliseconds);
+        RedisValue[] arguments = semaphore is int limit ? [lockValue, milliseconds, limit] : [lockValue, milliseconds];
+        return (long)await database.ScriptEvaluateAsync(UpdateLeaseScript, [lockKey], arguments) == 1;
 
     }
 
@@ -262,7 +289,7 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
         {
             if (await takeTask)
             {
-                await database.LockReleaseAsync(lockKey, lockValue);
+                await database.SortedSetRemoveAsync(lockKey, lockValue);
             }
         }
         catch (Exception ex)

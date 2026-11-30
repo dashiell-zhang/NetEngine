@@ -48,16 +48,30 @@ public sealed class RetryBehavior : IInvocationAsyncBehavior
             {
                 if (execution >= maxExecutions)
                 {
-                    if (ctx.Logger?.IsEnabled(LogLevel.Error) == true)
-                        ctx.Logger.LogError("Retry exhausted executions={Execution}/{MaxExecutions} method={Method} traceId={TraceId}: {ErrorMessage}", execution, maxExecutions, ctx.Method, ctx.TraceId, ex.Message);
+                    try
+                    {
+                        if (ctx.Logger?.IsEnabled(LogLevel.Error) == true)
+                            ctx.Logger.LogError("Retry exhausted executions={Execution}/{MaxExecutions} method={Method} traceId={TraceId}: {ErrorMessage}", execution, maxExecutions, ctx.Method, ctx.TraceId, ex.Message);
+                    }
+                    catch (Exception)
+                    {
+                        // 日志异常不能覆盖最后一次业务异常
+                    }
 
                     throw;
                 }
 
                 ctx.CancellationToken.ThrowIfCancellationRequested();
 
-                if (ctx.Logger?.IsEnabled(LogLevel.Warning) == true)
-                    ctx.Logger.LogWarning("Retry scheduled retry={Retry}/{MaxRetries} nextExecution={NextExecution}/{MaxExecutions} method={Method} traceId={TraceId}: {ErrorMessage}", execution, maxRetries, execution + 1, maxExecutions, ctx.Method, ctx.TraceId, ex.Message);
+                try
+                {
+                    if (ctx.Logger?.IsEnabled(LogLevel.Warning) == true)
+                        ctx.Logger.LogWarning("Retry scheduled retry={Retry}/{MaxRetries} nextExecution={NextExecution}/{MaxExecutions} method={Method} traceId={TraceId}: {ErrorMessage}", execution, maxRetries, execution + 1, maxExecutions, ctx.Method, ctx.TraceId, ex.Message);
+                }
+                catch (Exception)
+                {
+                    // 日志异常不能中断下一次重试
+                }
 
                 if (delaySeconds > 0)
                 {

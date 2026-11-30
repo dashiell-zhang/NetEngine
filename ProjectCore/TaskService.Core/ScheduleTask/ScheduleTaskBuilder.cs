@@ -21,11 +21,14 @@ public class ScheduleTaskBuilder
 
 
     /// <summary>
-    /// 从明确选定的类型建立定时定义和已有带参实例
+    /// 从任务类自身声明的公开方法建立定时任务定义和已有带参实例
     /// </summary>
     public static void Builder(Type cls, List<TaskSetting> taskSettings)
     {
-        var taskList = cls.GetMethods().Where(t => t.GetCustomAttributes(typeof(ScheduleTaskAttribute), false).Length > 0).ToList();
+
+        TaskWorkerSelection.ValidateTaskType(cls);
+        var taskList = cls.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            .Where(method => method.IsDefined(typeof(ScheduleTaskAttribute), inherit: false));
 
         foreach (var method in taskList)
         {
@@ -44,6 +47,12 @@ public class ScheduleTaskBuilder
 
             CronHelper.Validate(cron);
             var parameterType = method.GetParameters().FirstOrDefault()?.ParameterType;
+
+            if (argsScheduleMethodList.TryGetValue(name, out var existing) ||
+                (scheduleMethodList.TryGetValue(name, out existing) && existing.Method.GetParameters().Length == 0))
+            {
+                throw DuplicateName(name, existing.Method, method);
+            }
 
             if (parameterType == null)
             {
@@ -88,6 +97,7 @@ public class ScheduleTaskBuilder
             }
 
         }
+
     }
 
 
@@ -99,8 +109,31 @@ public class ScheduleTaskBuilder
 
         if (!scheduleMethodList.TryAdd(name, info))
         {
-            throw new InvalidOperationException($"重复的定时任务名称 {name}");
+            throw DuplicateName(name, scheduleMethodList[name].Method, info.Method);
         }
+
+    }
+
+
+    /// <summary>
+    /// 报告重名的定时任务及两个方法的声明类型和签名
+    /// </summary>
+    private static InvalidOperationException DuplicateName(string name, MethodInfo existing, MethodInfo incoming)
+    {
+
+        return new InvalidOperationException($"重复的定时任务名称 {name}，冲突方法为 {FormatMethod(existing)} 和 {FormatMethod(incoming)}");
+
+    }
+
+
+    /// <summary>
+    /// 用声明类型、方法名和参数类型区分不同任务类及重载
+    /// </summary>
+    private static string FormatMethod(MethodInfo method)
+    {
+
+        var parameters = string.Join(", ", method.GetParameters().Select(parameter => parameter.ParameterType.ToString()));
+        return $"{method.DeclaringType}.{method.Name}({parameters})";
 
     }
 

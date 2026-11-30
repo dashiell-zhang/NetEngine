@@ -189,7 +189,7 @@ public static class ProxyRuntime
     /// 验证当前调用中的全部行为均可用于同步代理路径
     /// </summary>
     /// <param name="behaviors">待验证的行为列表</param>
-    private static void ValidateSynchronousBehaviors(IReadOnlyList<IInvocationAsyncBehavior> behaviors)
+    public static void ValidateSynchronousBehaviors(IReadOnlyList<IInvocationAsyncBehavior> behaviors)
     {
 
         for (var i = 0; i < behaviors.Count; i++)

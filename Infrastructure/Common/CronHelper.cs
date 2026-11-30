@@ -188,14 +188,21 @@ public partial class CronHelper
 
 
         /// <summary>
-        /// 构建表达式
+        /// 解析六个必填字段和可选的年份字段
         /// </summary>
         /// <param name="expression"></param>
         /// <exception cref="FormatException"></exception>
         private void BuildExpression(string expression)
         {
+
             try
             {
+                string[] fields = expression.Split(splitSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (fields.Length is < 6 or > 7)
+                {
+                    throw new FormatException("Cron 表达式必须包含 6 或 7 个字段");
+                }
+
                 seconds ??= [];
                 minutes ??= [];
                 hours ??= [];
@@ -204,21 +211,9 @@ public partial class CronHelper
                 daysOfWeek ??= [];
                 years ??= [];
 
-                int exprOn = Second;
-
-                string[] exprsTok = expression.Split(splitSeparators, StringSplitOptions.RemoveEmptyEntries);
-                foreach (string exprTok in exprsTok)
+                for (int exprOn = Second; exprOn < fields.Length; exprOn++)
                 {
-                    string expr = exprTok.Trim();
-
-                    if (expr.Length == 0)
-                    {
-                        continue;
-                    }
-                    if (exprOn > Year)
-                    {
-                        break;
-                    }
+                    string expr = fields[exprOn];
 
                     if (exprOn == DayOfMonth && expr.Contains('L') && expr.Length > 1 && expr.Contains(','))
                     {
@@ -238,16 +233,9 @@ public partial class CronHelper
                     {
                         StoreExpressionVals(0, v, exprOn);
                     }
-
-                    exprOn++;
                 }
 
-                if (exprOn <= DayOfWeek)
-                {
-                    throw new FormatException("表达式意料之外的结束。");
-                }
-
-                if (exprOn <= Year)
+                if (fields.Length == 6)
                 {
                     StoreExpressionVals(0, "*", Year);
                 }
@@ -279,6 +267,7 @@ public partial class CronHelper
             {
                 throw new FormatException($"非法的 cron 表达式格式 ({e.Message})", e);
             }
+
         }
 
 
@@ -1075,21 +1064,16 @@ public partial class CronHelper
 
 
         /// <summary>
-        /// 在给定时间之后获取下一个触发时间。
+        /// 在给定时间之后获取下一个触发时间
         /// </summary>
-        /// <param name="afterTimeUtc">开始搜索的 UTC 时间。</param>
+        /// <param name="afterTimeUtc">开始搜索的 UTC 时间</param>
         /// <returns></returns>
         public DateTimeOffset? GetTimeAfter(DateTimeOffset afterTimeUtc)
         {
 
-            // 向前移动一秒钟，因为我们正在计算时间*之后*
-            afterTimeUtc = afterTimeUtc.AddSeconds(1);
-
-            // CronTrigger 不处理毫秒
-            DateTimeOffset d = CreateDateTimeWithoutMillis(afterTimeUtc);
-
-            // 更改为指定时区
-            d = TimeZoneInfo.ConvertTime(d, timeZoneInfo);
+            // Cron 精确到秒，从严格晚于输入时间的第一个整秒开始搜索
+            var firstCandidate = CreateDateTimeWithoutMillis(afterTimeUtc).AddSeconds(1);
+            DateTimeOffset d = TimeZoneInfo.ConvertTime(firstCandidate, timeZoneInfo);
 
             bool gotOne = false;
             //循环直到我们计算出下一次，或者我们已经过了 endTime
@@ -1226,7 +1210,7 @@ public partial class CronHelper
                             }
 
                             DateTimeOffset nTime = new(tcal.Year, mon, day, hr, min, sec, d.Millisecond, d.Offset);
-                            if (nTime.ToUniversalTime() < afterTimeUtc)
+                            if (nTime < firstCandidate)
                             {
                                 day = 1;
                                 mon++;
@@ -1236,12 +1220,9 @@ public partial class CronHelper
                     else if (nearestWeekday)
                     {
                         t = day;
-                        day = daysOfMonth.First();
-
-                        DateTimeOffset tcal = new(d.Year, mon, day, 0, 0, 0, d.Offset);
-
-                        int ldom = GetLastDayOfMonth(mon, d.Year);
-                        DayOfWeek dow = tcal.DayOfWeek;
+                        int lastDay = GetLastDayOfMonth(mon, d.Year);
+                        day = Math.Min(daysOfMonth.First(), lastDay);
+                        DayOfWeek dow = new DateTime(d.Year, mon, day).DayOfWeek;
 
                         if (dow == System.DayOfWeek.Saturday && day == 1)
                         {
@@ -1251,7 +1232,7 @@ public partial class CronHelper
                         {
                             day -= 1;
                         }
-                        else if (dow == System.DayOfWeek.Sunday && day == ldom)
+                        else if (dow == System.DayOfWeek.Sunday && day == lastDay)
                         {
                             day -= 2;
                         }
@@ -1260,10 +1241,9 @@ public partial class CronHelper
                             day += 1;
                         }
 
-                        tcal = new(tcal.Year, mon, day, hr, min, sec, d.Offset);
-                        if (tcal.ToUniversalTime() < afterTimeUtc)
+                        if (day < d.Day)
                         {
-                            day = daysOfMonth.First();
+                            day = 1;
                             mon++;
                         }
                     }

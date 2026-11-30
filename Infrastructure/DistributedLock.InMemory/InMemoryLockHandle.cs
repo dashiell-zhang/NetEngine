@@ -32,19 +32,19 @@ namespace DistributedLock.InMemory
         private readonly LockGroup group;
 
         /// <summary>
-        /// 当前占用的信号量槽位
-        /// </summary>
-        private readonly SemaphoreSlim slot;
-
-        /// <summary>
-        /// 过期释放控制器
+        /// 当前租约的过期释放控制器，空值表示句柄已释放
         /// </summary>
         private CancellationTokenSource? expiryCts;
 
         /// <summary>
-        /// 是否已释放
+        /// 本轮租约开始时的单调时钟读数
         /// </summary>
-        private bool disposed;
+        private long leaseStartTimestamp;
+
+        /// <summary>
+        /// 本轮租约从起点起的有效时长
+        /// </summary>
+        private TimeSpan leaseDuration;
 
 
         /// <summary>
@@ -52,19 +52,16 @@ namespace DistributedLock.InMemory
         /// </summary>
         /// <param name="key">锁名称</param>
         /// <param name="group">锁分组</param>
-        /// <param name="slot">占用的信号量槽位</param>
         /// <param name="expiry">失效时长</param>
-        internal InMemoryLockHandle(string key, LockGroup group, SemaphoreSlim slot, TimeSpan expiry)
+        internal InMemoryLockHandle(string key, LockGroup group, TimeSpan expiry)
         {
 
             ValidateExpiry(expiry);
 
             this.key = key;
             this.group = group;
-            this.slot = slot;
 
-            expiryCts = new CancellationTokenSource();
-            _ = ExpireAsync(expiry, expiryCts, expiryCts.Token);
+            StartLease(Stopwatch.GetTimestamp(), expiry);
 
         }
 
@@ -75,26 +72,21 @@ namespace DistributedLock.InMemory
         public void Dispose()
         {
 
-            CancellationTokenSource? currentCts;
+            CancellationTokenSource currentCts;
 
             lock (stateLock)
             {
-                if (disposed)
+                if (expiryCts is null)
                 {
                     return;
                 }
 
-                disposed = true;
                 currentCts = expiryCts;
                 expiryCts = null;
             }
 
-            if (currentCts is not null)
-            {
-                currentCts.Cancel();
-                currentCts.Dispose();
-            }
-
+            currentCts.Cancel();
+            currentCts.Dispose();
             ReleaseLock();
 
         }
@@ -113,7 +105,7 @@ namespace DistributedLock.InMemory
 
 
         /// <summary>
-        /// 续期锁
+        /// 续期有效租约，发现租约已到期时归还名额并通知等待者
         /// </summary>
         /// <param name="expiry">新的失效时长</param>
         /// <returns>续期是否成功</returns>
@@ -122,26 +114,34 @@ namespace DistributedLock.InMemory
 
             ValidateExpiry(expiry);
 
-            var nextCts = new CancellationTokenSource();
-            CancellationTokenSource? currentCts;
-
+            CancellationTokenSource currentCts;
+            bool expired;
             lock (stateLock)
             {
-                if (disposed)
+                if (expiryCts is null)
                 {
-                    nextCts.Dispose();
                     return false;
                 }
 
+                var now = Stopwatch.GetTimestamp();
+                expired = Stopwatch.GetElapsedTime(leaseStartTimestamp, now) >= leaseDuration;
                 currentCts = expiryCts;
-                expiryCts = nextCts;
-                _ = ExpireAsync(expiry, nextCts, nextCts.Token);
+                if (expired)
+                {
+                    expiryCts = null;
+                }
+                else
+                {
+                    StartLease(now, expiry);
+                }
             }
 
-            if (currentCts is not null)
+            currentCts.Cancel();
+            currentCts.Dispose();
+            if (expired)
             {
-                currentCts.Cancel();
-                currentCts.Dispose();
+                ReleaseLock();
+                return false;
             }
 
             return true;
@@ -150,15 +150,28 @@ namespace DistributedLock.InMemory
 
 
         /// <summary>
+        /// 记录本轮租约并用相同的起点和时长安排到期释放
+        /// </summary>
+        private void StartLease(long startTimestamp, TimeSpan expiry)
+        {
+
+            leaseStartTimestamp = startTimestamp;
+            leaseDuration = expiry;
+            expiryCts = new CancellationTokenSource();
+            _ = ExpireAsync(startTimestamp, expiry, expiryCts, expiryCts.Token);
+
+        }
+
+
+        /// <summary>
         /// 到期后自动释放
         /// </summary>
+        /// <param name="startTimestamp">本轮租约起点</param>
         /// <param name="expiry">失效时长</param>
         /// <param name="expectedCts">当前过期释放控制器</param>
         /// <param name="cancellationToken">取消令牌</param>
-        private async Task ExpireAsync(TimeSpan expiry, CancellationTokenSource expectedCts, CancellationToken cancellationToken)
+        private async Task ExpireAsync(long startTimestamp, TimeSpan expiry, CancellationTokenSource expectedCts, CancellationToken cancellationToken)
         {
-
-            var startTimestamp = Stopwatch.GetTimestamp();
 
             try
             {
@@ -180,12 +193,11 @@ namespace DistributedLock.InMemory
 
             lock (stateLock)
             {
-                if (disposed || !ReferenceEquals(expiryCts, expectedCts))
+                if (!ReferenceEquals(expiryCts, expectedCts))
                 {
                     return;
                 }
 
-                disposed = true;
                 expiryCts = null;
             }
 
@@ -201,7 +213,7 @@ namespace DistributedLock.InMemory
         private void ReleaseLock()
         {
 
-            slot.Release();
+            group.ReleaseSlot();
             InMemoryLock.ReleaseGroup(key, group);
 
         }

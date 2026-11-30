@@ -12,7 +12,6 @@ using SourceGenerator.Runtime.Attributes;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using System.Transactions;
 
 namespace Application.Service.LLM;
@@ -23,9 +22,6 @@ namespace Application.Service.LLM;
 [RegisterService(typeof(ILlmInvokeService), Lifetime = ServiceLifetime.Scoped)]
 public partial class LlmInvokeService(DatabaseContext db, IDbContextFactory<DatabaseContext> dbFactory, IdService idService, ILlmClientFactory llmClientFactory, ILlmModelConfigResolver configResolver, ILogger<LlmInvokeService> logger) : ILlmInvokeService
 {
-
-    private static readonly Regex PlaceholderRegex = KeyRegex();
-
 
     /// <summary>
     /// 按 LLM 应用 Code 调用对话接口，返回完整响应
@@ -49,10 +45,11 @@ public partial class LlmInvokeService(DatabaseContext db, IDbContextFactory<Data
             throw new InvalidOperationException($"LLM app prompt template is required: {code}");
         }
 
-        ValidateRequiredParameters(app.SystemPromptTemplate, app.PromptTemplate, parameters);
+        ArgumentNullException.ThrowIfNull(parameters);
+        LlmChatTemplate.Validate(app.SystemPromptTemplate, app.PromptTemplate, parameters);
 
-        var systemPrompt = RenderTemplate(app.SystemPromptTemplate, parameters);
-        var userPrompt = RenderTemplate(app.PromptTemplate, parameters);
+        var systemPrompt = LlmChatTemplate.Render(app.SystemPromptTemplate, parameters);
+        var userPrompt = LlmChatTemplate.Render(app.PromptTemplate, parameters);
 
         List<ChatMessage> messages = [];
         if (!string.IsNullOrWhiteSpace(systemPrompt))
@@ -125,10 +122,11 @@ public partial class LlmInvokeService(DatabaseContext db, IDbContextFactory<Data
             throw new InvalidOperationException($"LLM app prompt template is required: {code}");
         }
 
-        ValidateRequiredParameters(app.SystemPromptTemplate, app.PromptTemplate, parameters);
+        ArgumentNullException.ThrowIfNull(parameters);
+        LlmChatTemplate.Validate(app.SystemPromptTemplate, app.PromptTemplate, parameters);
 
-        var systemPrompt = RenderTemplate(app.SystemPromptTemplate, parameters);
-        var userPrompt = RenderTemplate(app.PromptTemplate, parameters);
+        var systemPrompt = LlmChatTemplate.Render(app.SystemPromptTemplate, parameters);
+        var userPrompt = LlmChatTemplate.Render(app.PromptTemplate, parameters);
 
         List<ChatMessage> messages = [];
         if (!string.IsNullOrWhiteSpace(systemPrompt))
@@ -151,18 +149,17 @@ public partial class LlmInvokeService(DatabaseContext db, IDbContextFactory<Data
 
         var client = llmClientFactory.CreateClient(config);
         var assistantBuilder = new StringBuilder(2048);
-        var isCompleted = false;
+        var firstChoiceCompleted = false;
         await foreach (var chunk in client.ChatStreamAsync(request, cancellationToken).WithCancellation(cancellationToken))
         {
-            var delta = chunk.Choices.FirstOrDefault()?.Delta?.Content;
-            if (!string.IsNullOrEmpty(delta))
+            foreach (var choice in chunk.Choices)
             {
-                assistantBuilder.Append(delta);
-            }
+                if (choice.Index != 0)
+                    continue;
 
-            if (chunk.Choices.Any(t => !string.IsNullOrWhiteSpace(t.FinishReason)))
-            {
-                isCompleted = true;
+                assistantBuilder.Append(choice.Delta.Content);
+                if (!string.IsNullOrWhiteSpace(choice.FinishReason))
+                    firstChoiceCompleted = true;
             }
 
             yield return new LlmChatStreamChunkDto(chunk.Model,
@@ -171,7 +168,7 @@ public partial class LlmInvokeService(DatabaseContext db, IDbContextFactory<Data
                 MapUsage(chunk.Usage), chunk.Id);
         }
 
-        if (isCompleted)
+        if (firstChoiceCompleted)
         {
             await TrySaveConversationAsync(actorUserId, app.Id, systemPrompt, userPrompt, assistantBuilder.ToString(), cancellationToken);
         }
@@ -196,119 +193,15 @@ public partial class LlmInvokeService(DatabaseContext db, IDbContextFactory<Data
     private static Dictionary<string, JsonNode>? ParseExtraBodyJson(string? extraBodyJson, string code)
     {
 
-        if (string.IsNullOrWhiteSpace(extraBodyJson))
-        {
-            return null;
-        }
-
-        JsonNode? node;
         try
         {
-            node = JsonNode.Parse(extraBodyJson);
+            return LlmExtraBody.Parse(extraBodyJson);
         }
-        catch (Exception ex)
+        catch (CustomException ex)
         {
-            throw new InvalidOperationException($"LLM app ExtraBodyJson is invalid JSON: {code}", ex);
-        }
-
-        if (node is not JsonObject obj)
-        {
-            throw new InvalidOperationException($"LLM app ExtraBodyJson must be a JSON object: {code}");
+            throw new InvalidOperationException($"LLM 应用 {code}：{ex.Message}", ex);
         }
 
-        Dictionary<string, JsonNode> dict = new(StringComparer.Ordinal);
-        foreach (var kv in obj)
-        {
-            if (string.IsNullOrWhiteSpace(kv.Key))
-            {
-                continue;
-            }
-
-            if (kv.Value != null)
-            {
-                dict[kv.Key] = kv.Value;
-            }
-        }
-
-        return dict.Count == 0 ? null : dict;
-    }
-
-
-    /// <summary>
-    /// 校验必填模板参数
-    /// </summary>
-    private static void ValidateRequiredParameters(string? systemPromptTemplate, string? promptTemplate, Dictionary<string, string> parameters)
-    {
-
-        var requiredKeys = ExtractRequiredKeys(systemPromptTemplate)
-            .Concat(ExtractRequiredKeys(promptTemplate))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        if (requiredKeys.Count == 0)
-        {
-            return;
-        }
-
-        var missing = requiredKeys
-            .Where(k => !parameters.TryGetValue(k, out var v) || string.IsNullOrWhiteSpace(v))
-            .ToList();
-
-        if (missing.Count != 0)
-        {
-            throw new CustomException("必传参数未填写: " + string.Join("、", missing));
-        }
-    }
-
-
-    /// <summary>
-    /// 提取必填占位参数
-    /// </summary>
-    private static IEnumerable<string> ExtractRequiredKeys(string? template)
-    {
-
-        if (string.IsNullOrWhiteSpace(template))
-        {
-            yield break;
-        }
-
-        foreach (Match m in PlaceholderRegex.Matches(template))
-        {
-            if (!m.Groups["required"].Success)
-            {
-                continue;
-            }
-
-            var key = m.Groups["key"].Value?.Trim();
-            if (!string.IsNullOrWhiteSpace(key))
-            {
-                yield return key;
-            }
-        }
-    }
-
-
-    /// <summary>
-    /// 渲染提示词模板
-    /// </summary>
-    private static string RenderTemplate(string? template, Dictionary<string, string> parameters)
-    {
-
-        if (string.IsNullOrWhiteSpace(template))
-        {
-            return string.Empty;
-        }
-
-        return PlaceholderRegex.Replace(template, m =>
-        {
-            var key = m.Groups["key"].Value;
-            if (string.IsNullOrWhiteSpace(key))
-            {
-                return m.Value;
-            }
-
-            return parameters.TryGetValue(key, out var value) ? (value ?? string.Empty) : m.Value;
-        });
     }
 
 
@@ -347,12 +240,16 @@ public partial class LlmInvokeService(DatabaseContext db, IDbContextFactory<Data
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "保存 LLM 对话记录失败 LlmAppId={LlmAppId}", llmAppId);
+            try
+            {
+                logger.LogError(ex, "保存 LLM 对话记录失败 LlmAppId={LlmAppId}", llmAppId);
+            }
+            catch (Exception)
+            {
+                // 写错误日志失败时仍返回已取得的模型结果
+            }
         }
 
     }
 
-
-    [GeneratedRegex(@"\{\{\s*(?<required>\*)?\s*(?<key>[^{}|\s]+)\s*(?:\|\s*(?<comment>[^{}]*?))?\s*\}\}", RegexOptions.Compiled)]
-    private static partial Regex KeyRegex();
 }

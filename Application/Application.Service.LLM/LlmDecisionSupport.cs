@@ -19,6 +19,7 @@ internal static class LlmDecisionSupport
 
         if (protocolType != (int)LlmProtocolType.SystemOne)
         {
+            LlmChatTemplate.Validate(systemPrompt, template);
             return template;
         }
         return PrepareRequest(template, systemPrompt, extraBodyJson, null).Template;
@@ -48,8 +49,6 @@ internal static class LlmDecisionSupport
             var root = LlmDecisionTemplate.Parse(template, out var removedModel);
             if (parameters == null)
             {
-                // 保存时也检查字段名中的非法占位符
-                _ = LlmDecisionTemplate.TextValues(root).Count();
                 if (removedModel)
                 {
                     template = root.ToJsonString(LlmDecisionTemplate.DisplayOptions);

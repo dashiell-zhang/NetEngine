@@ -11,8 +11,11 @@ public class DemoService(IServiceProvider serviceProvider) : IDemoService
 
 
 
+    /// <summary>
+    /// 计算两个整数的和并缓存结果
+    /// </summary>
     [Cacheable(TtlSeconds = 120)]
-    public async Task<int> AddAsync(int a, int b)
+    public virtual async Task<int> AddAsync(int a, int b)
     {
         serviceProvider.CreateScope();
         await Task.Delay(10);

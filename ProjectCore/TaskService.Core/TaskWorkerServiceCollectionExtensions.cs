@@ -25,9 +25,9 @@ public static class TaskWorkerServiceCollectionExtensions
         }
 
         var types = taskTypes.Distinct().ToArray();
-        if (types.Any(type => !type.IsClass || type.IsAbstract || !type.IsPublic || !type.IsSubclassOf(typeof(TaskBase))))
+        foreach (var type in types)
         {
-            throw new ArgumentException("任务类型必须是公开且具体的 TaskBase 子类", nameof(taskTypes));
+            TaskWorkerSelection.ValidateTaskType(type);
         }
 
         services.AddSingleton(new TaskWorkerSelection(types));
@@ -74,5 +74,20 @@ internal sealed class TaskWorkerSelection(IReadOnlyList<Type> taskTypes)
     /// 允许发现和同步配置的任务类型
     /// </summary>
     public IReadOnlyList<Type> TaskTypes { get; } = taskTypes;
+
+
+    /// <summary>
+    /// 校验任务类公开、非抽象且直接继承 TaskBase
+    /// </summary>
+    internal static void ValidateTaskType(Type taskType)
+    {
+
+        ArgumentNullException.ThrowIfNull(taskType);
+        if (!taskType.IsPublic || taskType.IsAbstract || taskType.BaseType != typeof(TaskBase))
+        {
+            throw new ArgumentException($"任务类型 {taskType.FullName} 必须是直接继承 TaskBase 的公开非抽象类", nameof(taskType));
+        }
+
+    }
 
 }

@@ -78,7 +78,7 @@ public class PrimaryClock : IClock
 }
 ```
 
-设置 `Key` 后生成 Keyed Service 注册。消费方应通过 .NET keyed DI API 获取对应实例
+`Key` 接受单个键值，例如 `"primary"`。传入数组会在该参数上报 `RegisterService006` 编译错误。消费方通过 .NET keyed DI API 按键获取对应实例
 
 ## 自动注册后台服务
 
@@ -108,14 +108,19 @@ builder.Services.BatchRegisterBackgroundServices();
 
 ## AutoProxy 方法代理
 
-`[AutoProxy]` 会为服务生成派生代理，并由 `[RegisterService]` 生成的 DI 代码注册代理实现。下面以应用接口注册为例，`IProductService` 声明相同的 `GetAsync` 方法：
+`[AutoProxy]` 会为服务生成派生代理，并由 `[RegisterService]` 生成的 DI 代码注册代理实现。下面将日志行为声明在接口上，把重试配置放在实现方法上
 
 ```csharp
+public interface IProductService
+{
+    [Logging]
+    Task<ProductDto> GetAsync(long id, CancellationToken cancellationToken);
+}
+
 [AutoProxy]
 [RegisterService(typeof(IProductService), Lifetime = ServiceLifetime.Scoped)]
 public class ProductService : IProductService
 {
-    [Logging]
     [Retry(MaxRetries = 2, DelaySeconds = 1)]
     public virtual Task<ProductDto> GetAsync(long id, CancellationToken cancellationToken)
     {
@@ -125,15 +130,25 @@ public class ProductService : IProductService
 }
 ```
 
-需要拦截的普通类方法应声明为 `public virtual`，并通过 DI 获取服务，不要在业务代码中直接 `new` 实现类
+行为特性可以写在接口方法或实现方法上。对应的类实现必须能被派生代理重写，通常声明为 `public virtual`，也可以使用未密封的 `override`。非虚方法、显式接口实现和仅有默认接口实现的方法带有行为标记时，编译会报错
 
-非 virtual 方法如果通过接口代理调用，也可以执行行为，包含从基类继承的接口实现方法。这类方法直接通过实现类调用时不会经过接口代理
+继承的实现如果因同名重载而无法通过 `base` 调用，编译会报告 `AutoProxy007`。此时可在目标类型中明确重写该方法，或调整冲突的重载
+
+通过 DI 获取代理后，通过接口或实现类型调用同一方法都会执行行为。多个接口方法映射到同一个实现时，它们的行为合并到同一个重写方法中。接口行为先于实现方法上的行为执行。同一方法上的行为按特性声明顺序执行，合并后使用相同 Options 类型的行为会产生编译错误
+
+同步方法可以在实现签名上声明 C# 可空分析契约。例如，`[MaybeNullWhen(false)] out T value` 表示调用返回 `false` 时输出可能为空，通过具体代理类型调用也需要检查。成员初始化契约 `[MemberNotNull]` 和 `[MemberNotNullWhen]` 沿用基类声明
+
+对于返回 `Task` 或 `ValueTask` 的方法，异步行为可能推迟或跳过原方法调用。如果调用方需要在拿到任务时就确定参数或成员非空，或要求某个条件下同步抛出异常，应在同步入口建立该契约。异步管道需要非空的任务对象，可空的异步结果应声明为 `Task<T?>` 或 `ValueTask<T?>`
+
+例如，`Task SaveAsync([NotNull] string? name)` 承诺调用方拿到任务时 `name` 已经非空。为这个方法添加代理行为时，生成的重写方法无法满足基类的可空契约，按本仓库的编译配置会报 `CS8765`。需要入口校验时，可在同步入口检查 `name`，再调用接收 `string name` 的代理方法
 
 目标类不能是 `static`、`sealed`、`abstract` 或 `record class`，并且至少包含一个 `public` 构造函数。不支持的目标或方法签名会产生 `AutoProxy001` 等编译错误，应按诊断调整声明，不要绕过代理手写重复逻辑
 
 ### Logging
 
 `[Logging]` 记录 executing、executed 和 exception 阶段的结构化日志，包括方法、追踪标识、参数、耗时、结果和异常堆栈等信息
+
+日志级别检查或写入失败时，业务调用仍会执行，调用方仍能取得业务返回值或收到原始业务异常
 
 ```csharp
 [Logging]
@@ -210,6 +225,7 @@ public virtual Task SendAsync(CancellationToken cancellationToken)
 - `DelaySeconds` 默认 `0`
 - 两个参数都不能小于 `0`
 - `OperationCanceledException` 不重试，取消令牌也会终止等待
+- 重试日志写入失败时仍按配置重试。次数耗尽后原样抛出最后一次业务异常
 - 是否幂等由业务方法负责保证
 
 ### 多行为顺序
@@ -237,7 +253,9 @@ public virtual Task<ProductDto> GetAsync(long id)
 
 异步流方法会在实际枚举期间执行同步 Behavior 生命周期，并在枚举完成或调用方提前释放时向 `OnAfter()` 传递 `AsyncStreamResultSnapshot`。快照始终包含枚举数量、是否自然完成和是否存在未保留元素；默认不复制流元素。确实需要读取元素快照的自定义同步 Behavior 应同时实现 `IAsyncStreamResultCaptureBehavior`，启用后最多按枚举顺序保留前 100 项。捕获元素会转换为与原对象解耦且保留原始 JSON 类型的结构化快照，循环引用位置写入 `null`，其他序列化失败场景回退为字符串。`LoggingBehavior` 仅在 Information 日志启用且允许记录返回值时请求捕获
 
-同一异步流的每次枚举都会创建独立的调用上下文、自定义 Behavior 和自定义 Options，重复或并行枚举不会共享单次枚举状态。对于 `Task<IAsyncEnumerable<T>>` 和 `ValueTask<IAsyncEnumerable<T>>`，准备阶段仍按原方法执行，准备异常直接传播；行为从实际枚举时开始，未枚举的流不会触发行为生命周期
+对于直接返回 `IAsyncEnumerable<T>` 的方法，代理在调用时执行一次原方法并保存源流。每次枚举都从同一个源流获取枚举器，并创建独立的调用上下文、自定义 Behavior 和自定义 Options。对于 `Task<IAsyncEnumerable<T>>` 和 `ValueTask<IAsyncEnumerable<T>>`，代理等待原方法返回源流，准备阶段的异常直接传播。三种形式都保留源流的可空契约。源流为 `null` 时，调用方直接或经 `await` 得到 `null`。源流非空时，行为生命周期从实际枚举时开始
+
+枚举期间，Behavior 可通过 `ctx.CancellationToken` 响应方法参数或 `WithCancellation(token)` 传入的取消信号。两者都传入时，任意一方取消都会通知当前枚举的 Behavior
 
 ## 代理缓存与锁依赖
 

@@ -111,6 +111,18 @@ public class OperationsController(ILogManageService logManageService, ITaskSetti
     /// LLM 调用测试
     /// </summary>
     [HttpPost]
-    public Task<TestLlmAppResultDto> TestLlmApp(TestLlmAppRequestDto request, CancellationToken cancellationToken) => llmAppService.TestLlmAppAsync(User.GetUserId(), request, cancellationToken);
+    public async Task<ActionResult<TestLlmAppResultDto>> TestLlmApp(TestLlmAppRequestDto request, CancellationToken cancellationToken)
+    {
+
+        try
+        {
+            return await llmAppService.TestLlmAppAsync(request, cancellationToken);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && ex.InnerException is TimeoutException)
+        {
+            return StatusCode(StatusCodes.Status504GatewayTimeout);
+        }
+
+    }
 
 }

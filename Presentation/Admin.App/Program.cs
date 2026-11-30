@@ -39,6 +39,12 @@ public class Program
             BaseAddress = new Uri(appApiUrl)
         });
 
+        builder.Services.AddKeyedScoped<HttpClient>("LlmAppTest", (sp, _) => new HttpClient(sp.GetRequiredService<HttpInterceptor>())
+        {
+            BaseAddress = new Uri(appApiUrl),
+            Timeout = TimeSpan.FromSeconds(135)
+        });
+
         builder.Services.AddHttpClient("upload", client =>
         {
             client.BaseAddress = new Uri(appApiUrl);

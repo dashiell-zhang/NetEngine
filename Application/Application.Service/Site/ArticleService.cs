@@ -3,12 +3,14 @@ using Application.Model.Shared;
 using Application.Model.Site.Article;
 using Application.Interface.Basic;
 using Common;
+using DistributedLock;
 using IdentifierGenerator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Repository;
 using Repository.Database;
 using SourceGenerator.Runtime.Attributes;
+using System.Data;
 
 namespace Application.Service.Site;
 
@@ -16,7 +18,7 @@ namespace Application.Service.Site;
 /// 提供栏目和文章业务管理能力
 /// </summary>
 [RegisterService(typeof(IArticleService), Lifetime = ServiceLifetime.Scoped)]
-public class ArticleService(DatabaseContext db, IdService idService, IFileService fileService) : IArticleService
+public class ArticleService(DatabaseContext db, IdService idService, IFileService fileService, IDistributedLock distLock) : IArticleService
 {
 
     /// <summary>
@@ -42,7 +44,7 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
                 return result;
             }
 
-            result.List = await query.OrderByDescending(t => t.Id).Select(t => new CategoryDto
+            result.List = await query.OrderBy(t => t.Sort).ThenBy(t => t.Id).Select(t => new CategoryDto
             {
                 Id = t.Id,
                 Name = t.Name,
@@ -116,6 +118,11 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
     /// <returns></returns>
     public async Task<long> CreateCategoryAsync(long actorUserId, EditCategoryDto createCategory)
     {
+
+        await using var parentLock = createCategory.ParentId is long parentId ? await LockCategoryAsync(parentId) : null;
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        await EnsureParentCategoryExistsAsync(createCategory.ParentId);
+
         Category category = new()
         {
             Id = idService.GetId(),
@@ -129,8 +136,10 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
         db.Category.Add(category);
 
         await db.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         return category.Id;
+
     }
 
 
@@ -142,26 +151,52 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
     /// <returns></returns>
     public async Task<bool> UpdateCategoryAsync(long categoryId, EditCategoryDto updateCategory)
     {
-        var category = await db.Category.Where(t => t.Id == categoryId).FirstOrDefaultAsync();
+
+        await using var parentLock = updateCategory.ParentId is long parentId ? await LockCategoryAsync(parentId) : null;
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        var category = await db.Category.FirstOrDefaultAsync(t => t.Id == categoryId);
 
         if (category != null)
         {
-            category.Name = updateCategory.Name;
-            category.ParentId = updateCategory.ParentId;
-            category.Remark = updateCategory.Remark;
-            category.Sort = updateCategory.Sort;
+            await EnsureParentCategoryExistsAsync(updateCategory.ParentId);
 
             if (updateCategory.ParentId == categoryId || await IsDescendantCategoryAsync(updateCategory.ParentId, categoryId))
             {
                 throw new CustomException("父级栏目不能选择自身或子栏目");
             }
 
+            category.Name = updateCategory.Name;
+            category.ParentId = updateCategory.ParentId;
+            category.Remark = updateCategory.Remark;
+            category.Sort = updateCategory.Sort;
+
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             return true;
         }
 
         throw new CustomException("无效的 categoryId");
+
+    }
+
+
+    /// <summary>
+    /// 保存栏目引用和删除同一栏目时使用同一把业务锁
+    /// </summary>
+    private Task<IDistributedLockHandle> LockCategoryAsync(long categoryId) => distLock.LockAsync($"Site:Category:{categoryId}");
+
+
+    /// <summary>
+    /// 校验指定的父栏目存在且未被软删除
+    /// </summary>
+    private async Task EnsureParentCategoryExistsAsync(long? parentId)
+    {
+
+        if (parentId.HasValue && !await db.Category.AnyAsync(t => t.Id == parentId.Value))
+        {
+            throw new CustomException("父栏目不存在或已删除，请重新选择");
+        }
 
     }
 
@@ -198,7 +233,10 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
     /// <returns></returns>
     public async Task<bool> DeleteCategoryAsync(long actorUserId, long id)
     {
-        var category = await db.Category.Where(t => t.Id == id).FirstOrDefaultAsync();
+
+        await using var categoryLock = await LockCategoryAsync(id);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        var category = await db.Category.FirstOrDefaultAsync(t => t.Id == id);
 
         if (category != null)
         {
@@ -218,6 +256,7 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
             category.DeleteUserId = actorUserId;
 
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             return true;
         }
@@ -225,6 +264,7 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
         {
             return false;
         }
+
     }
 
 
@@ -250,7 +290,7 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
                 return result;
             }
 
-            result.List = await query.OrderByDescending(t => t.Id).Select(t => new ArticleDto
+            result.List = await query.OrderBy(t => t.Sort).ThenByDescending(t => t.Id).Select(t => new ArticleDto
             {
                 Id = t.Id,
                 CategoryId = t.CategoryId,
@@ -308,6 +348,27 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
 
 
     /// <summary>
+    /// 解析文章表单中选择的栏目编号
+    /// </summary>
+    private static long ParseArticleCategoryId(string selectedCategoryId)
+        => long.TryParse(selectedCategoryId, out var categoryId) ? categoryId : throw new CustomException("所选栏目不存在或已删除，请重新选择");
+
+
+    /// <summary>
+    /// 保存文章前确认所选栏目仍然有效
+    /// </summary>
+    private async Task EnsureArticleCategoryExistsAsync(long categoryId)
+    {
+
+        if (!await db.Category.AnyAsync(t => t.Id == categoryId))
+        {
+            throw new CustomException("所选栏目不存在或已删除，请重新选择");
+        }
+
+    }
+
+
+    /// <summary>
     /// 创建文章
     /// </summary>
     /// <param name="actorUserId">行为发起人用户ID</param>
@@ -316,13 +377,18 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
     /// <returns></returns>
     public async Task<long> CreateArticleAsync(long actorUserId, EditArticleDto createArticle, long uploadKey)
     {
+
+        var categoryId = ParseArticleCategoryId(createArticle.CategoryId);
+        await using var categoryLock = await LockCategoryAsync(categoryId);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        await EnsureArticleCategoryExistsAsync(categoryId);
         Article article = new()
         {
             Id = idService.GetId(),
             CreateUserId = actorUserId,
             Title = createArticle.Title,
             Content = createArticle.Content,
-            CategoryId = long.Parse(createArticle.CategoryId),
+            CategoryId = categoryId,
             IsRecommend = createArticle.IsRecommend,
             IsDisplay = createArticle.IsDisplay,
             Sort = createArticle.Sort,
@@ -342,11 +408,13 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
         db.Article.Add(article);
 
         await fileService.SyncContentFilesAsync(actorUserId, "Article", uploadKey, article.Id, createArticle.ContentFileIdList ?? []);
-        await fileService.BindFilesAsync(actorUserId, "Article", "cover", uploadKey, article.Id);
+        await fileService.SyncCoverFilesAsync(actorUserId, "Article", uploadKey, article.Id, []);
 
         await db.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         return article.Id;
+
     }
 
 
@@ -360,11 +428,16 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
     /// <returns></returns>
     public async Task<bool> UpdateArticleAsync(long actorUserId, long articleId, EditArticleDto updateArticle, long uploadKey)
     {
+
+        var categoryId = ParseArticleCategoryId(updateArticle.CategoryId);
+        await using var categoryLock = await LockCategoryAsync(categoryId);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         var article = await db.Article.Where(t => t.Id == articleId).FirstOrDefaultAsync();
 
         if (article != null)
         {
-            article.CategoryId = long.Parse(updateArticle.CategoryId);
+            await EnsureArticleCategoryExistsAsync(categoryId);
+            article.CategoryId = categoryId;
             article.Title = updateArticle.Title;
             article.Content = updateArticle.Content;
             article.IsRecommend = updateArticle.IsRecommend;
@@ -383,14 +456,16 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
             }
 
             await fileService.SyncContentFilesAsync(actorUserId, "Article", uploadKey, article.Id, updateArticle.ContentFileIdList ?? []);
-            await fileService.BindFilesAsync(actorUserId, "Article", "cover", uploadKey, article.Id);
+            await fileService.SyncCoverFilesAsync(actorUserId, "Article", uploadKey, article.Id, updateArticle.RemovedCoverFileIds);
 
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             return true;
         }
 
         throw new CustomException("无效的 articleId");
+
     }
 
 

@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-
 namespace DistributedLock.InMemory.Models
 {
     /// <summary>
@@ -9,16 +7,60 @@ namespace DistributedLock.InMemory.Models
     {
 
         /// <summary>
-        /// 分组生命周期同步对象
+        /// 保护分组生命周期、持有者计数和释放通知
         /// </summary>
         internal object SyncRoot { get; } = new();
 
 
         /// <summary>
-        /// 信号量槽位表
-        /// key 为槽位序号
+        /// 当前占用此键名额的持有者总数
         /// </summary>
-        internal ConcurrentDictionary<int, SemaphoreSlim> Slots { get; } = new();
+        private int holderCount;
+
+
+        private TaskCompletionSource? releaseNotification;
+
+
+        /// <summary>
+        /// 按本次上限检查并占用名额，已满时按需订阅下一次释放通知
+        /// </summary>
+        internal bool TryAcquireSlot(int limit, bool wait, out Task? notification)
+        {
+
+            lock (SyncRoot)
+            {
+                notification = null;
+                if (holderCount < limit)
+                {
+                    holderCount++;
+                    return true;
+                }
+
+                if (wait)
+                {
+                    releaseNotification ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    notification = releaseNotification.Task;
+                }
+                return false;
+            }
+
+        }
+
+
+        /// <summary>
+        /// 归还名额并唤醒等待此分组的申请者重新竞争
+        /// </summary>
+        internal void ReleaseSlot()
+        {
+
+            lock (SyncRoot)
+            {
+                holderCount--;
+                releaseNotification?.TrySetResult();
+                releaseNotification = null;
+            }
+
+        }
 
 
         /// <summary>

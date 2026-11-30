@@ -76,9 +76,11 @@ public class FileService(IdService idService, DatabaseContext db, IConfiguration
 
         if (fileStorage != null)
         {
-            isSuccess = await fileStorage.FileUploadAsync(filePath, basePath, uploadFile.IsPublicRead, uploadFile.FileName);
-
-            if (isSuccess)
+            try
+            {
+                isSuccess = await fileStorage.FileUploadAsync(filePath, basePath, uploadFile.IsPublicRead, uploadFile.FileName);
+            }
+            finally
             {
                 IOHelper.DeleteFile(filePath);
             }
@@ -170,25 +172,33 @@ public class FileService(IdService idService, DatabaseContext db, IConfiguration
 
 
     /// <summary>
-    /// 将上传批次文件绑定到正式业务记录
+    /// 绑定本次上传的封面并软删除当前业务记录中明确移除的封面
     /// </summary>
     /// <param name="actorUserId">行为发起人用户ID</param>
     /// <param name="business">业务领域</param>
-    /// <param name="sign">文件标记</param>
     /// <param name="uploadKey">上传批次标识</param>
     /// <param name="businessId">正式业务记录标识</param>
-    /// <returns>绑定文件数量</returns>
-    public async Task<int> BindFilesAsync(long actorUserId, string business, string sign, long uploadKey, long businessId)
+    /// <param name="removedCoverFileIds">本次编辑移除的已保存封面标识</param>
+    public async Task SyncCoverFilesAsync(long actorUserId, string business, long uploadKey, long businessId, IReadOnlyCollection<long> removedCoverFileIds)
     {
 
-        var fileList = await db.StoredFile.Where(t => t.Table == business && t.Sign == sign && t.TableId == uploadKey && t.CreateUserId == actorUserId).ToListAsync();
+        var fileList = await db.StoredFile.Where(t => t.Table == business && t.Sign == "cover"
+            && ((t.TableId == uploadKey && uploadKey != businessId && t.CreateUserId == actorUserId)
+                || (t.TableId == businessId && removedCoverFileIds.Contains(t.Id)))).ToListAsync();
+        var deleteTime = DateTimeOffset.UtcNow;
 
         foreach (var file in fileList)
         {
-            file.TableId = businessId;
+            if (file.TableId == businessId)
+            {
+                file.DeleteTime = deleteTime;
+                file.DeleteUserId = actorUserId;
+            }
+            else
+            {
+                file.TableId = businessId;
+            }
         }
-
-        return fileList.Count;
 
     }
 

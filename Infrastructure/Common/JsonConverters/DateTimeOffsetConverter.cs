@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -54,7 +55,7 @@ public class DateTimeOffsetConverter : JsonConverter<DateTimeOffset>
     }
 
     /// <summary>
-    /// 从JSON读取带偏移的日期时间
+    /// 优先按配置的格式读取带偏移的 JSON 日期时间
     /// </summary>
     /// <param name="reader">JSON读取器</param>
     /// <param name="typeToConvert">目标类型</param>
@@ -62,9 +63,12 @@ public class DateTimeOffsetConverter : JsonConverter<DateTimeOffset>
     /// <returns>带偏移的日期时间</returns>
     public override DateTimeOffset Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
+
         if (reader.TokenType == JsonTokenType.String)
         {
-            if (DateTimeOffset.TryParse(reader.GetString(), out DateTimeOffset date))
+            var text = reader.GetString();
+            if (DateTimeOffset.TryParseExact(text, formatString, CultureInfo.CurrentCulture, DateTimeStyles.None, out var date)
+                || DateTimeOffset.TryParse(text, out date))
             {
                 return timeZone.HasValue ? date.ToOffset(timeZone.Value) : date;
             }
@@ -72,6 +76,7 @@ public class DateTimeOffsetConverter : JsonConverter<DateTimeOffset>
 
         var value = reader.GetDateTimeOffset();
         return timeZone.HasValue ? value.ToOffset(timeZone.Value) : value;
+
     }
 
 

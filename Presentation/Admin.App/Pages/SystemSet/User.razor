@@ -138,8 +138,8 @@
                     </Row>
 
                     <FormItem Class="system-user-drawer__field-item admin-form__field-item">
-                        <div class="system-user-drawer__field-label admin-form__field-label admin-required-label">密码</div>
-                        <InputPassword Placeholder="请输入密码" Type="InputType.Password" @bind-Value="@context.Password" ReadOnly="isReadOnly" OnFocus="() => isReadOnly = false" VisibilityToggle="true" />
+                        <div class="system-user-drawer__field-label admin-form__field-label @(userId == default ? "admin-required-label" : null)">密码</div>
+                        <InputPassword Placeholder='@(userId == default ? "请输入密码" : "留空表示保留原密码")' Type="InputType.Password" @bind-Value="@context.Password" ReadOnly="isReadOnly" OnFocus="() => isReadOnly = false" VisibilityToggle="true" />
                     </FormItem>
                 </div>
 
@@ -314,6 +314,13 @@
     async Task SaveUserAsync()
     {
 
+        var isNew = userId == default;
+        if (isNew && string.IsNullOrWhiteSpace(editUser.Password))
+        {
+            Message.Error("密码不可以为空");
+            return;
+        }
+
         if (editUser.RoleIds.Length == 0)
         {
             Message.Error("至少选择一个角色");
@@ -323,7 +330,6 @@
         saveLoading = true;
         try
         {
-            var isNew = userId == default;
             var url = isNew ? "User/CreateUser" : $"User/UpdateUser?userId={userId}";
             using var httpResponse = await Http.PostAsJsonAsync(url, editUser, JsonHelper.SerializeOpts);
             if (httpResponse.IsSuccessStatusCode)
@@ -354,6 +360,9 @@
     }
 
 
+    /// <summary>
+    /// 打开新增或编辑用户表单，密码框初始留空
+    /// </summary>
     void EditUser(UserDto? user = null)
     {
         editUser = new EditUserDto();
@@ -362,11 +371,11 @@
         if (user != null)
         {
             userId = user.Id;
+            editUser.RowVersion = user.RowVersion;
             editUser.Name = user.Name;
             editUser.UserName = user.UserName;
             editUser.Phone = user.Phone;
             editUser.Email = user.Email;
-            editUser.Password = "default";
             if (user.RoleIds != null)
             {
                 editUser.RoleIds = user.RoleIds;

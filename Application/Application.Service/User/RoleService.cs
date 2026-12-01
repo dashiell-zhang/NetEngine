@@ -51,6 +51,7 @@ public class RoleService(DatabaseContext db, IdService idService, IDistributedLo
             result.List = await query.OrderByDescending(t => t.Id).Select(t => new RoleDto
             {
                 Id = t.Id,
+                RowVersion = t.RowVersion,
                 Code = t.Code,
                 Name = t.Name,
                 Remark = t.Remark,
@@ -72,6 +73,7 @@ public class RoleService(DatabaseContext db, IdService idService, IDistributedLo
         var role = db.Role.Where(t => t.Id == roleId).Select(t => new RoleDto
         {
             Id = t.Id,
+            RowVersion = t.RowVersion,
             Code = t.Code,
             Name = t.Name,
             Remark = t.Remark,
@@ -138,6 +140,8 @@ public class RoleService(DatabaseContext db, IdService idService, IDistributedLo
 
                     if (dbRole != null)
                     {
+                        dbRole.EnsureRowVersion(role.RowVersion);
+
                         dbRole.Code = role.Code;
                         dbRole.Name = role.Name;
                         dbRole.Remark = role.Remark;

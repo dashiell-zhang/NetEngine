@@ -38,83 +38,77 @@ internal class DatabaseLogger(string categoryName, LoggerSetting loggerSetting, 
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
 
-        if (IsEnabled(logLevel))
+        if (!IsEnabled(logLevel))
+            return;
+
+        var logContent = formatter(state, exception);
+        if (logContent == null)
+            return;
+
+        var scopeText = CaptureScopes();
+
+        if (!string.IsNullOrEmpty(scopeText))
         {
+            logContent = scopeText + " " + logContent;
+        }
 
-            if (state != null)
+        if (categoryName.StartsWith("Microsoft.EntityFrameworkCore"))
+        {
+            var stackTrace = new StackTrace(true);
+            var frames = stackTrace.GetFrames();
+
+            var relevantFrames = frames?.Where(t => t.GetFileName() != null).ToList();
+
+            if (relevantFrames?.Count > 1)
             {
-                var logContent = state.ToString();
+                var relevantFrame = relevantFrames[1];
 
-                if (logContent != null)
+                if (relevantFrame != null)
                 {
-                    var scopeText = CaptureScopes();
-
-                    if (!string.IsNullOrEmpty(scopeText))
+                    var logMsg = new
                     {
-                        logContent = scopeText + " " + logContent;
-                    }
-
-                    if (categoryName.StartsWith("Microsoft.EntityFrameworkCore"))
-                    {
-                        var stackTrace = new StackTrace(true);
-                        var frames = stackTrace.GetFrames();
-
-                        var relevantFrames = frames?.Where(t => t.GetFileName() != null).ToList();
-
-                        if (relevantFrames?.Count > 1)
+                        message = logContent,
+                        stackFrame = new
                         {
-                            var relevantFrame = relevantFrames[1];
-
-                            if (relevantFrame != null)
-                            {
-                                var logMsg = new
-                                {
-                                    message = logContent,
-                                    stackFrame = new
-                                    {
-                                        fullName = relevantFrame.GetMethod()?.DeclaringType?.FullName,
-                                        methodName = relevantFrame.GetMethod()?.Name,
-                                        src = $"{relevantFrame.GetFileName()}:line {relevantFrame.GetFileLineNumber()}"
-                                    }
-                                };
-
-                                logContent = JsonHelper.ObjectToJson(logMsg);
-                            }
+                            fullName = relevantFrame.GetMethod()?.DeclaringType?.FullName,
+                            methodName = relevantFrame.GetMethod()?.Name,
+                            src = $"{relevantFrame.GetFileName()}:line {relevantFrame.GetFileLineNumber()}"
                         }
-                    }
-
-                    if (exception != null)
-                    {
-                        var logMsg = new
-                        {
-                            message = logContent,
-                            error = new
-                            {
-                                exception?.Source,
-                                exception?.Message,
-                                exception?.StackTrace
-                            }
-                        };
-
-                        logContent = JsonHelper.ObjectToJson(logMsg);
-                    }
-
-                    Log log = new()
-                    {
-                        CreateTime = DateTimeOffset.UtcNow,
-                        Project = loggerSetting.Project,
-                        MachineName = machineName,
-                        Category = categoryName,
-                        Level = GetLevelName(logLevel),
-                        Content = logContent
                     };
 
-
-                    logWriter.Enqueue(log, logLevel);
+                    logContent = JsonHelper.ObjectToJson(logMsg);
                 }
             }
-
         }
+
+        if (exception != null)
+        {
+            var logMsg = new
+            {
+                message = logContent,
+                error = new
+                {
+                    exception?.Source,
+                    exception?.Message,
+                    exception?.StackTrace
+                }
+            };
+
+            logContent = JsonHelper.ObjectToJson(logMsg);
+        }
+
+        Log log = new()
+        {
+            CreateTime = DateTimeOffset.UtcNow,
+            Project = loggerSetting.Project,
+            MachineName = machineName,
+            Category = categoryName,
+            Level = GetLevelName(logLevel),
+            Content = logContent
+        };
+
+
+        logWriter.Enqueue(log, logLevel);
 
     }
 

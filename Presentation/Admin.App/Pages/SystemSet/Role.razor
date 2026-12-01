@@ -241,6 +241,7 @@
         if (role != null)
         {
             roleId = role.Id;
+            editRole.RowVersion = role.RowVersion;
             editRole.Code = role.Code;
             editRole.Name = role.Name;
             editRole.Remark = role.Remark;

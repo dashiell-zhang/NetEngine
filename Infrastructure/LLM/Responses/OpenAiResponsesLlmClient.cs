@@ -30,6 +30,10 @@ public sealed class OpenAiResponsesLlmClient(HttpClient httpClient, LlmModelConf
         ValidateRequest(request);
 
         var payload = BuildPayload(request, stream: false);
+        if (payload["background"]?.GetValueKind() == JsonValueKind.True)
+        {
+            throw new InvalidOperationException("Non-streaming Responses calls require background to be false or omitted.");
+        }
 
         using var response = await httpClient.PostAsync(
             settings.Endpoint,
@@ -51,6 +55,11 @@ public sealed class OpenAiResponsesLlmClient(HttpClient httpClient, LlmModelConf
         if (dto.Status == "incomplete")
         {
             throw IncompleteResponseException(dto.IncompleteDetails?.Reason);
+        }
+
+        if (dto.Status is "queued" or "in_progress")
+        {
+            throw new InvalidOperationException($"OpenAI Responses has not finished (status: {dto.Status}).");
         }
 
         return Map(dto, request.Model);

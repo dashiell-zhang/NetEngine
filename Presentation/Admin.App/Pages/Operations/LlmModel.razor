@@ -246,6 +246,7 @@
             editId = row.Id;
             editLlmModel = new EditLlmModelDto
             {
+                RowVersion = row.RowVersion,
                 Name = row.Name,
                 ModelId = row.ModelId,
                 Endpoint = row.Endpoint,

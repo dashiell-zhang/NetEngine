@@ -8,6 +8,10 @@ namespace Application.Model.Site.Link;
 public class EditLinkDto
 {
 
+    /// <summary>
+    /// 打开表单时的行版本，更新时必传
+    /// </summary>
+    public uint? RowVersion { get; set; }
 
 
     /// <summary>

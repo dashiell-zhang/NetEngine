@@ -11,65 +11,61 @@ public class PropertyHelper
     /// <summary>
     /// 反射得到实体类的字段名称和值
     /// </summary>
-    /// <typeparam name="T">实体类</typeparam>
-    /// <param name="t">实例化</param>
-    /// <returns></returns>
     public static Dictionary<object, object?> GetProperties<T>(T t) where T : notnull, new()
     {
-        Dictionary<object, object?> ret = [];
 
-        PropertyInfo[] properties = t.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public).Where(t => t.CanRead && t.GetIndexParameters().Length == 0).ToArray();
+        return GetColumnProperties(t.GetType()).ToDictionary(property => (object)property.Name, property => GetColumnValue(property, t));
 
-        foreach (PropertyInfo item in properties)
-        {
-
-            string name = item.Name;
-            object? value = item.GetValue(t, null);
-
-            if (item.PropertyType == typeof(DateTime))
-            {
-                ret.Add(name, Convert.ToDateTime(value).ToString("yyyy/MM/dd HH:mm:ss.fff"));
-            }
-            else if (item.PropertyType.IsValueType || item.PropertyType.Name.StartsWith("String"))
-            {
-                ret.Add(name, value);
-            }
-        }
-
-        return ret;
     }
 
 
     /// <summary>
     /// 反射得到实体类的字段显示名称和值
     /// </summary>
-    /// <typeparam name="T">实体类</typeparam>
-    /// <param name="t">实例化</param>
-    /// <returns></returns>
     public static Dictionary<object, object?> GetPropertiesDisplayName<T>(T t) where T : notnull
     {
-        Dictionary<object, object?> ret = [];
 
-        PropertyInfo[] properties = t.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public).Where(t => t.CanRead && t.GetIndexParameters().Length == 0).ToArray();
+        return GetColumnProperties(t.GetType()).ToDictionary(property => (object)GetColumnDisplayName(property), property => GetColumnValue(property, t));
 
-        foreach (PropertyInfo item in properties)
-        {
-            object? displayName = item.CustomAttributes.Where(t => t.AttributeType.Name == "DisplayNameAttribute").Select(t => t.ConstructorArguments.Select(v => v.Value).FirstOrDefault()).FirstOrDefault();
+    }
 
-            string name = displayName != null ? displayName.ToString()! : item.Name;
-            object? value = item.GetValue(t, null);
 
-            if (item.PropertyType == typeof(DateTime))
-            {
-                ret.Add(name, Convert.ToDateTime(value).ToString("yyyy/MM/dd HH:mm:ss.fff"));
-            }
-            else if (item.PropertyType.IsValueType || item.PropertyType.Name.StartsWith("String"))
-            {
-                ret.Add(name, value);
-            }
-        }
+    /// <summary>
+    /// 按指定类型的属性顺序选取可导出的非索引属性
+    /// </summary>
+    internal static IEnumerable<PropertyInfo> GetColumnProperties(Type type)
+    {
 
-        return ret;
+        return type.GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .Where(property => property.CanRead && property.GetIndexParameters().Length == 0
+                && (property.PropertyType.IsValueType || property.PropertyType.Name.StartsWith("String")));
+
+    }
+
+
+    /// <summary>
+    /// 获取列的显示名称，未指定时使用属性名
+    /// </summary>
+    internal static string GetColumnDisplayName(PropertyInfo property)
+    {
+
+        var attribute = property.CustomAttributes.FirstOrDefault(attribute => attribute.AttributeType.Name == "DisplayNameAttribute");
+        return attribute?.ConstructorArguments.FirstOrDefault().Value?.ToString() ?? property.Name;
+
+    }
+
+
+    /// <summary>
+    /// 读取指定属性的值，保留日期时间列的毫秒格式
+    /// </summary>
+    internal static object? GetColumnValue(PropertyInfo property, object item)
+    {
+
+        var value = property.GetValue(item);
+        return value is DateTime time
+            ? time.ToString("yyyy/MM/dd HH:mm:ss.fff")
+            : value;
+
     }
 
 

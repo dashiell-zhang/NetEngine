@@ -182,6 +182,7 @@
 
         editTaskSetting = new EditTaskSettingDto
         {
+            RowVersion = taskSetting.RowVersion,
             IsEnable = taskSetting.IsEnable,
             Cron = taskSetting.Cron,
             Semaphore = taskSetting.Semaphore,

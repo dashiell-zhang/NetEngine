@@ -8,6 +8,10 @@ namespace Application.Model.Site.Article;
 public class CategoryDto
 {
 
+    /// <summary>
+    /// 读取记录时的行版本
+    /// </summary>
+    public uint RowVersion { get; set; }
 
 
     /// <summary>

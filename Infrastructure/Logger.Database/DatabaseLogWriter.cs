@@ -1,4 +1,5 @@
 using Common;
+using Common.JsonConverters;
 using IdentifierGenerator;
 using Logger.Database.Models;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,6 +22,7 @@ internal sealed class DatabaseLogWriter : BackgroundService
 {
 
     private static readonly byte[] newLine = Encoding.UTF8.GetBytes(Environment.NewLine);
+    private static readonly JsonSerializerOptions batchJsonOptions = CreateBatchJsonOptions();
     private readonly IServiceProvider serviceProvider;
     private readonly string spoolDirectory;
     private readonly Channel<BufferedLog> channel;
@@ -30,6 +32,8 @@ internal sealed class DatabaseLogWriter : BackgroundService
     private readonly int batchSize;
     private readonly TimeSpan flushInterval;
     private readonly CancellationTokenSource abort = new();
+    // 停机时只唤醒一次退避等待，重试仍失败时继续按原间隔等待
+    private readonly SemaphoreSlim retryWakeup = new(0, 1);
     // 仅由后台消费者使用，跨批次复用常规大小的 UTF-8 缓冲
     private ArrayBufferWriter<byte> utf8Buffer = new(4096);
     private long bufferedBytes;
@@ -53,6 +57,19 @@ internal sealed class DatabaseLogWriter : BackgroundService
         batchSize = settings.BatchSize;
         flushInterval = settings.FlushInterval;
         LogDiagnostics.ChangeBuffered(0, 0);
+
+    }
+
+
+    /// <summary>
+    /// 沿用公共序列化规则，并为日志批次保留时间的小数秒和原始偏移
+    /// </summary>
+    private static JsonSerializerOptions CreateBatchJsonOptions()
+    {
+
+        var options = new JsonSerializerOptions(JsonHelper.SerializeOpts);
+        options.Converters.Insert(0, new DateTimeOffsetConverter("O"));
+        return options;
 
     }
 
@@ -140,7 +157,7 @@ internal sealed class DatabaseLogWriter : BackgroundService
         var token = cancellation.Token;
         var basePath = spoolDirectory;
         var buffer = new List<BufferedLog>(batchSize);
-        using var writer = new Utf8JsonWriter(utf8Buffer, new JsonWriterOptions { Encoder = JsonHelper.SerializeOpts.Encoder, Indented = JsonHelper.SerializeOpts.WriteIndented });
+        using var writer = new Utf8JsonWriter(utf8Buffer, new JsonWriterOptions { Encoder = batchJsonOptions.Encoder, Indented = batchJsonOptions.WriteIndented });
         using var timer = new PeriodicTimer(flushInterval);
         var tickTask = timer.WaitForNextTickAsync(token).AsTask();
         Task<bool>? readTask = null;
@@ -202,7 +219,7 @@ internal sealed class DatabaseLogWriter : BackgroundService
                 catch (Exception exception)
                 {
                     LogDiagnostics.ReportFailure("spool", exception);
-                    await Task.Delay(TimeSpan.FromSeconds(retrySeconds), token);
+                    await retryWakeup.WaitAsync(TimeSpan.FromSeconds(retrySeconds), token);
                     retrySeconds = Math.Min(retrySeconds * 2, 30);
                 }
             }
@@ -257,7 +274,7 @@ internal sealed class DatabaseLogWriter : BackgroundService
                 // 每条日志先完整序列化，成功后再写入文件，避免序列化失败留下半条记录
                 utf8Buffer.Clear();
                 writer.Reset(utf8Buffer);
-                JsonSerializer.Serialize(writer, (object)entry.Log, JsonHelper.SerializeOpts);
+                JsonSerializer.Serialize(writer, (object)entry.Log, batchJsonOptions);
                 writer.Flush();
                 newLine.CopyTo(utf8Buffer.GetSpan(newLine.Length));
                 utf8Buffer.Advance(newLine.Length);
@@ -410,7 +427,10 @@ internal sealed class DatabaseLogWriter : BackgroundService
     private void Complete()
     {
 
-        Interlocked.Exchange(ref accepting, 0);
+        if (Interlocked.Exchange(ref accepting, 0) == 1)
+        {
+            retryWakeup.Release();
+        }
         channel.Writer.TryComplete();
         importantChannel.Writer.TryComplete();
 
@@ -423,8 +443,8 @@ internal sealed class DatabaseLogWriter : BackgroundService
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
 
-        Complete();
         using var registration = cancellationToken.Register(() => abort.Cancel());
+        Complete();
         try
         {
             if (ExecuteTask != null)

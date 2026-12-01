@@ -47,6 +47,7 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
             result.List = await query.OrderBy(t => t.Sort).ThenBy(t => t.Id).Select(t => new CategoryDto
             {
                 Id = t.Id,
+                RowVersion = t.RowVersion,
                 Name = t.Name,
                 Remark = t.Remark,
                 Sort = t.Sort,
@@ -98,6 +99,7 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
         var category = db.Category.Where(t => t.Id == categoryId).Select(t => new CategoryDto
         {
             Id = t.Id,
+            RowVersion = t.RowVersion,
             Name = t.Name,
             Remark = t.Remark,
             Sort = t.Sort,
@@ -158,6 +160,8 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
 
         if (category != null)
         {
+            category.EnsureRowVersion(updateCategory.RowVersion);
+
             await EnsureParentCategoryExistsAsync(updateCategory.ParentId);
 
             if (updateCategory.ParentId == categoryId || await IsDescendantCategoryAsync(updateCategory.ParentId, categoryId))
@@ -293,6 +297,7 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
             result.List = await query.OrderBy(t => t.Sort).ThenByDescending(t => t.Id).Select(t => new ArticleDto
             {
                 Id = t.Id,
+                RowVersion = t.RowVersion,
                 CategoryId = t.CategoryId,
                 CategoryName = t.Category.Name,
                 Title = t.Title,
@@ -326,6 +331,7 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
         var article = await db.Article.Where(t => t.Id == articleId).Select(t => new ArticleDto
         {
             Id = t.Id,
+            RowVersion = t.RowVersion,
             CategoryId = t.CategoryId,
             CategoryName = t.Category.Name,
             Title = t.Title,
@@ -436,6 +442,8 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
 
         if (article != null)
         {
+            article.EnsureRowVersion(updateArticle.RowVersion);
+
             await EnsureArticleCategoryExistsAsync(categoryId);
             article.CategoryId = categoryId;
             article.Title = updateArticle.Title;

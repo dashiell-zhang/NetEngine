@@ -25,8 +25,8 @@ public partial class CronHelper
     /// 获取当前时间之后下一次触发时间
     /// </summary>
     /// <param name="cronExpression"></param>
-    /// <returns></returns>
-    public static DateTimeOffset GetNextOccurrence(string cronExpression)
+    /// <returns>下一次触发时间，没有后续触发点时返回 null</returns>
+    public static DateTimeOffset? GetNextOccurrence(string cronExpression)
     {
         return GetNextOccurrence(cronExpression, DateTimeOffset.UtcNow);
     }
@@ -38,16 +38,16 @@ public partial class CronHelper
     /// </summary>
     /// <param name="cronExpression"></param>
     /// <param name="afterTimeUtc"></param>
-    /// <returns></returns>
-    public static DateTimeOffset GetNextOccurrence(string cronExpression, DateTimeOffset afterTimeUtc)
+    /// <returns>下一次触发时间，没有后续触发点时返回 null</returns>
+    public static DateTimeOffset? GetNextOccurrence(string cronExpression, DateTimeOffset afterTimeUtc)
     {
-        return new CronExpression(cronExpression).GetTimeAfter(afterTimeUtc)!.Value;
+        return new CronExpression(cronExpression).GetTimeAfter(afterTimeUtc);
     }
 
 
 
     /// <summary>
-    /// 获取当前时间之后N次触发时间
+    /// 获取当前时间之后最多 N 次触发时间
     /// </summary>
     /// <param name="cronExpression"></param>
     /// <param name="count"></param>
@@ -60,7 +60,7 @@ public partial class CronHelper
 
 
     /// <summary>
-    /// 获取给定时间之后N次触发时间
+    /// 获取给定时间之后最多 N 次触发时间
     /// </summary>
     /// <param name="cronExpression"></param>
     /// <param name="afterTimeUtc"></param>
@@ -73,9 +73,13 @@ public partial class CronHelper
 
         for (int i = 0; i < count; i++)
         {
-            afterTimeUtc = cron.GetTimeAfter(afterTimeUtc)!.Value;
+            if (cron.GetTimeAfter(afterTimeUtc) is not { } nextTime)
+            {
+                break;
+            }
 
-            dateTimeOffsets.Add(afterTimeUtc);
+            dateTimeOffsets.Add(nextTime);
+            afterTimeUtc = nextTime;
         }
 
         return dateTimeOffsets;
@@ -100,13 +104,7 @@ public partial class CronHelper
 
         private const int Year = 6;
 
-        private const int AllSpecInt = 99;
-
-        private const int NoSpecInt = 98;
-
-        private const int AllSpec = AllSpecInt;
-
-        private const int NoSpec = NoSpecInt;
+        private const int NoSpec = -1;
 
         private SortedSet<int> seconds = null!;
 
@@ -231,7 +229,14 @@ public partial class CronHelper
                     string[] vTok = expr.Split(commaSeparator);
                     foreach (string v in vTok)
                     {
-                        StoreExpressionVals(0, v, exprOn);
+                        // 显式步长必须为正数，解析器内部仍用零表示未指定步长
+                        int slash = v.IndexOf('/');
+                        int step = 1;
+                        if (slash >= 0 && (!int.TryParse(v.AsSpan(slash + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out step) || step <= 0))
+                        {
+                            throw new FormatException($"Cron 字段“{v}”中 / 后的步长必须是正整数");
+                        }
+                        StoreExpressionVals(0, v, exprOn, step);
                     }
                 }
 
@@ -273,15 +278,15 @@ public partial class CronHelper
 
 
         /// <summary>
-        /// Stores the expression values.
+        /// 解析字段中的单个规则，按字段范围校验数字并展开通配符
         /// </summary>
         /// <param name="pos">The position.</param>
         /// <param name="s">The string to traverse.</param>
         /// <param name="type">The type of value.</param>
+        /// <param name="rangeStep">范围或通配符的步长，省略时为 1</param>
         /// <returns></returns>
-        private int StoreExpressionVals(int pos, string s, int type)
+        private int StoreExpressionVals(int pos, string s, int type, int rangeStep = 1)
         {
-            int incr = 0;
             int i = SkipWhiteSpace(pos, s);
             if (i >= s.Length)
             {
@@ -386,16 +391,22 @@ public partial class CronHelper
                 }
                 if (eval != -1)
                 {
-                    incr = 1;
+                    int endOfRange = i + 3;
+                    if (endOfRange < s.Length && s[endOfRange] != '/')
+                    {
+                        throw new FormatException($"Cron 范围“{s}”的结束名称后只能指定 /步长");
+                    }
+                    AddToSet(sval, eval, rangeStep, type);
+                    return s.Length;
                 }
-                AddToSet(sval, eval, incr, type);
+                GetSet(type).Add(sval);
                 return i + 3;
             }
 
             if (c == '?')
             {
                 i++;
-                if (i + 1 < s.Length && s[i] != ' ' && s[i + 1] != '\t')
+                if (i != s.Length)
                 {
                     throw new FormatException("'?' 后的非法字符: " + s[i]);
                 }
@@ -404,66 +415,20 @@ public partial class CronHelper
                     throw new FormatException(
                         "'?' 只能为月日或周日指定。");
                 }
-                if (type == DayOfWeek && !lastdayOfMonth)
-                {
-                    int val = daysOfMonth.LastOrDefault();
-                    if (val == NoSpecInt)
-                    {
-                        throw new FormatException(
-                            "'?' 只能为月日或周日指定。");
-                    }
-                }
-
-                AddToSet(NoSpecInt, -1, 0, type);
+                GetSet(type).Add(NoSpec);
                 return i;
             }
 
-            var startsWithAsterisk = c == '*';
-            if (startsWithAsterisk || c == '/')
+            if (c == '*')
             {
-                if (startsWithAsterisk && i + 1 >= s.Length)
+                if (i + 1 < s.Length && s[i + 1] != '/')
                 {
-                    AddToSet(AllSpecInt, -1, incr, type);
-                    return i + 1;
+                    throw new FormatException("星号后的非法字符：" + s);
                 }
-                if (c == '/' && (i + 1 >= s.Length || s[i + 1] == ' ' || s[i + 1] == '\t'))
-                {
-                    throw new FormatException("'/' 后面必须跟一个整数。");
-                }
-                if (startsWithAsterisk)
-                {
-                    i++;
-                }
-                c = s[i];
-                if (c == '/')
-                {
-                    // is an increment specified?
-                    i++;
-                    if (i >= s.Length)
-                    {
-                        throw new FormatException("字符串意外结束。");
-                    }
-
-                    incr = GetNumericValue(s, i);
-
-                    i++;
-                    if (incr > 10)
-                    {
-                        i++;
-                    }
-                    CheckIncrementRange(incr, type);
-                }
-                else
-                {
-                    if (startsWithAsterisk)
-                    {
-                        throw new FormatException("星号后的非法字符：" + s);
-                    }
-                    incr = 1;
-                }
-
-                AddToSet(AllSpecInt, -1, incr, type);
-                return i;
+                CheckIncrementRange(rangeStep, type);
+                var (_, min, max) = GetFieldRange(type);
+                AddToSet(min, max, rangeStep, type);
+                return s.Length;
             }
             if (c == 'L')
             {
@@ -501,33 +466,19 @@ public partial class CronHelper
                 }
                 return i;
             }
-            if (c >= '0' && c <= '9')
-            {
-                int val = Convert.ToInt32(c.ToString(), CultureInfo.InvariantCulture);
-                i++;
-                if (i >= s.Length)
-                {
-                    AddToSet(val, -1, -1, type);
-                }
-                else
-                {
-                    c = s[i];
-                    if (c >= '0' && c <= '9')
-                    {
-                        ValueSet vs = GetValue(val, s, i);
-                        val = vs.theValue;
-                        i = vs.pos;
-                    }
-                    i = CheckNext(i, s, val, type);
-                    return i;
-                }
-            }
-            else
+            if (!char.IsAsciiDigit(c))
             {
                 throw new FormatException($"意外字符：{c}");
             }
 
-            return i;
+            int start = i;
+            while (i < s.Length && char.IsAsciiDigit(s[i]))
+            {
+                i++;
+            }
+            int value = int.Parse(s.AsSpan(start, i - start), NumberStyles.None, CultureInfo.InvariantCulture);
+            ValidateFieldValue(value, type);
+            return CheckNext(i, s, value, type, rangeStep);
         }
 
 
@@ -560,14 +511,15 @@ public partial class CronHelper
 
 
         /// <summary>
-        /// Checks the next value.
+        /// 解析数字起点后的范围、步长或特殊后缀
         /// </summary>
         /// <param name="pos">The position.</param>
         /// <param name="s">The string to check.</param>
         /// <param name="val">The value.</param>
         /// <param name="type">The type to search.</param>
+        /// <param name="rangeStep">范围的步长，省略时为 1</param>
         /// <returns></returns>
-        private int CheckNext(int pos, string s, int val, int type)
+        private int CheckNext(int pos, string s, int val, int type, int rangeStep)
         {
             int end = -1;
             int i = pos;
@@ -669,49 +621,15 @@ public partial class CronHelper
 
             if (c == '-')
             {
-                i++;
-                c = s[i];
-                int v = Convert.ToInt32(c.ToString(), CultureInfo.InvariantCulture);
-                end = v;
-                i++;
-                if (i >= s.Length)
+                int slash = s.IndexOf('/', i + 1);
+                int endOfRange = slash < 0 ? s.Length : slash;
+                if (!int.TryParse(s.AsSpan(i + 1, endOfRange - i - 1), NumberStyles.None, CultureInfo.InvariantCulture, out end))
                 {
-                    AddToSet(val, end, 1, type);
-                    return i;
+                    throw new FormatException($"Cron 范围“{s}”的结束值必须是整数");
                 }
-                c = s[i];
-                if (c >= '0' && c <= '9')
-                {
-                    ValueSet vs = GetValue(v, s, i);
-                    int v1 = vs.theValue;
-                    end = v1;
-                    i = vs.pos;
-                }
-                if (i < s.Length && s[i] == '/')
-                {
-                    i++;
-                    c = s[i];
-                    int v2 = Convert.ToInt32(c.ToString(), CultureInfo.InvariantCulture);
-                    i++;
-                    if (i >= s.Length)
-                    {
-                        AddToSet(val, end, v2, type);
-                        return i;
-                    }
-                    c = s[i];
-                    if (c >= '0' && c <= '9')
-                    {
-                        ValueSet vs = GetValue(v2, s, i);
-                        int v3 = vs.theValue;
-                        AddToSet(val, end, v3, type);
-                        i = vs.pos;
-                        return i;
-                    }
-                    AddToSet(val, end, v2, type);
-                    return i;
-                }
-                AddToSet(val, end, 1, type);
-                return i;
+                ValidateFieldValue(end, type);
+                AddToSet(val, end, rangeStep, type);
+                return s.Length;
             }
 
             if (c == '/')
@@ -769,159 +687,56 @@ public partial class CronHelper
 
 
         /// <summary>
-        /// Finds the next white space.
+        /// 获取字段的名称和允许的数字范围
         /// </summary>
-        /// <param name="i">The i.</param>
-        /// <param name="s">The s.</param>
-        /// <returns></returns>
-        private static int FindNextWhiteSpace(int i, string s)
+        private static (string Name, int Min, int Max) GetFieldRange(int type)
         {
-            for (; i < s.Length && (s[i] != ' ' || s[i] != '\t'); i++)
-            {
-            }
 
-            return i;
+            return type switch
+            {
+                Second => ("秒", 0, 59),
+                Minute => ("分钟", 0, 59),
+                Hour => ("小时", 0, 23),
+                DayOfMonth => ("日", 1, 31),
+                Month => ("月份", 1, 12),
+                DayOfWeek => ("星期", 1, 7),
+                Year => ("年份", 1970, MaxYear),
+                _ => throw new ArgumentOutOfRangeException(nameof(type))
+            };
+
         }
 
 
+        /// <summary>
+        /// 校验表达式中的数字值和范围端点
+        /// </summary>
+        private static void ValidateFieldValue(int value, int type)
+        {
+
+            var (name, min, max) = GetFieldRange(type);
+            if (value < min || value > max)
+            {
+                throw new FormatException($"Cron 的{name}字段值 {value} 超出范围，允许范围为 {min} 到 {max}");
+            }
+
+        }
+
 
         /// <summary>
-        /// Adds to set.
+        /// 将单值或按步长展开的范围加入字段取值集合
         /// </summary>
-        /// <param name="val">The val.</param>
-        /// <param name="end">The end.</param>
-        /// <param name="incr">The incr.</param>
-        /// <param name="type">The type.</param>
         private void AddToSet(int val, int end, int incr, int type)
         {
+
             var data = GetSet(type);
-
-            if (type == Second || type == Minute)
+            if (incr <= 0)
             {
-                if ((val < 0 || val > 59 || end > 59) && val != AllSpecInt)
-                {
-                    throw new FormatException("分钟和秒值必须介于0和59之间");
-                }
-            }
-            else if (type == Hour)
-            {
-                if ((val < 0 || val > 23 || end > 23) && val != AllSpecInt)
-                {
-                    throw new FormatException("小时值必须介于0和23之间");
-                }
-            }
-            else if (type == DayOfMonth)
-            {
-                if ((val < 1 || val > 31 || end > 31) && val != AllSpecInt
-                    && val != NoSpecInt)
-                {
-                    throw new FormatException("月日值必须介于1和31之间");
-                }
-            }
-            else if (type == Month)
-            {
-                if ((val < 1 || val > 12 || end > 12) && val != AllSpecInt)
-                {
-                    throw new FormatException("月份值必须介于1和12之间");
-                }
-            }
-            else if (type == DayOfWeek)
-            {
-                if ((val == 0 || val > 7 || end > 7) && val != AllSpecInt
-                    && val != NoSpecInt)
-                {
-                    throw new FormatException("星期日值必须介于1和7之间");
-                }
-            }
-
-            if ((incr == 0 || incr == -1) && val != AllSpecInt)
-            {
-                if (val != -1)
-                {
-                    data.Add(val);
-                }
-                else
-                {
-                    data.Add(NoSpec);
-                }
+                data.Add(val);
                 return;
             }
 
             int startAt = val;
-            int stopAt = end;
-
-            if (val == AllSpecInt && incr <= 0)
-            {
-                incr = 1;
-                data.Add(AllSpec);
-            }
-
-            if (type == Second || type == Minute)
-            {
-                if (stopAt == -1)
-                {
-                    stopAt = 59;
-                }
-                if (startAt == -1 || startAt == AllSpecInt)
-                {
-                    startAt = 0;
-                }
-            }
-            else if (type == Hour)
-            {
-                if (stopAt == -1)
-                {
-                    stopAt = 23;
-                }
-                if (startAt == -1 || startAt == AllSpecInt)
-                {
-                    startAt = 0;
-                }
-            }
-            else if (type == DayOfMonth)
-            {
-                if (stopAt == -1)
-                {
-                    stopAt = 31;
-                }
-                if (startAt == -1 || startAt == AllSpecInt)
-                {
-                    startAt = 1;
-                }
-            }
-            else if (type == Month)
-            {
-                if (stopAt == -1)
-                {
-                    stopAt = 12;
-                }
-                if (startAt == -1 || startAt == AllSpecInt)
-                {
-                    startAt = 1;
-                }
-            }
-            else if (type == DayOfWeek)
-            {
-                if (stopAt == -1)
-                {
-                    stopAt = 7;
-                }
-                if (startAt == -1 || startAt == AllSpecInt)
-                {
-                    startAt = 1;
-                }
-            }
-            else if (type == Year)
-            {
-                if (stopAt == -1)
-                {
-                    stopAt = MaxYear;
-                }
-                if (startAt == -1 || startAt == AllSpecInt)
-                {
-                    startAt = 1970;
-                }
-            }
+            int stopAt = end == -1 ? GetFieldRange(type).Max : end;
 
             int max = -1;
             if (stopAt < startAt)
@@ -940,15 +755,15 @@ public partial class CronHelper
                 stopAt += max;
             }
 
-            for (int i = startAt; i <= stopAt; i += incr)
+            for (long i = startAt; i <= stopAt; i += incr)
             {
                 if (max == -1)
                 {
-                    data.Add(i);
+                    data.Add((int)i);
                 }
                 else
                 {
-                    int i2 = i % max;
+                    int i2 = (int)(i % max);
                     if (i2 == 0 && (type == Month || type == DayOfWeek || type == DayOfMonth))
                     {
                         i2 = max;
@@ -1015,21 +830,6 @@ public partial class CronHelper
             }
             val.theValue = Convert.ToInt32(s1.ToString(), CultureInfo.InvariantCulture);
             return val;
-        }
-
-
-
-        /// <summary>
-        /// Gets the numeric value from string.
-        /// </summary>
-        /// <param name="s">The string to parse from.</param>
-        /// <param name="i">The i.</param>
-        /// <returns></returns>
-        private static int GetNumericValue(string s, int i)
-        {
-            int endOfVal = FindNextWhiteSpace(i, s);
-            string val = s[i..endOfVal];
-            return Convert.ToInt32(val, CultureInfo.InvariantCulture);
         }
 
 

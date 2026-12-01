@@ -53,7 +53,11 @@ public sealed class QueueTaskProducer<TContext>(TContext db, IDbContextFactory<T
     {
 
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        if (callbackParameter is not null && string.IsNullOrWhiteSpace(callbackName))
+        if (callbackName is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(callbackName);
+        }
+        else if (callbackParameter is not null)
         {
             throw new ArgumentException("回调参数需要指定有效回调名称", nameof(callbackName));
         }

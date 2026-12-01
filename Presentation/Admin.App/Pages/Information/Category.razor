@@ -224,6 +224,7 @@
         if (category != null)
         {
             categoryId = category.Id;
+            editCategory.RowVersion = category.RowVersion;
             editCategory.Name = category.Name;
             editCategory.Remark = category.Remark;
             editCategory.Sort = category.Sort;

@@ -60,6 +60,7 @@ public class LlmModelService(DatabaseContext db, IdService idService, IDistribut
                 .Select(t => new LlmModelDto
                 {
                     Id = t.Id,
+                    RowVersion = t.RowVersion,
                     Name = t.Name,
                     ModelId = t.ModelId,
                     Endpoint = t.Endpoint,
@@ -166,6 +167,8 @@ public class LlmModelService(DatabaseContext db, IdService idService, IDistribut
         {
             throw new CustomException("无效的 id");
         }
+
+        llmModel.EnsureRowVersion(updateLlmModel.RowVersion);
 
         var isHave = await db.LlmModel.Where(t => t.Id != id && t.Name == name && t.DeleteTime == null).AnyAsync();
         if (isHave)

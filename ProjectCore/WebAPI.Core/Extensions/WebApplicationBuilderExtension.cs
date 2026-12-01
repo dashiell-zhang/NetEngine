@@ -11,9 +11,9 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using System.Net;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.RegularExpressions;
 using WebAPI.Core.Filters;
 using WebAPI.Core.Interfaces;
 using WebAPI.Core.Libraries.HealthCheck;
@@ -185,28 +185,14 @@ public static class WebApplicationBuilderExtension
         #region 注册 Swagger
         builder.Services.AddSwaggerGen(options =>
         {
-            options.SwaggerDoc("v1", null);
-
-            var modelPrefix = Assembly.GetEntryAssembly()?.GetName().Name + ".Models.";
-            options.SchemaGeneratorOptions = new()
+            const string documentVersion = "v1";
+            options.SwaggerDoc(documentVersion, new OpenApiInfo
             {
-                SchemaIdSelector = type =>
-                {
-                    var typeName = type.ToString();
+                Title = builder.Environment.ApplicationName,
+                Version = documentVersion
+            });
 
-                    const string modelsToken = "Models.";
-                    var modelsIndex = typeName.IndexOf(modelsToken, StringComparison.Ordinal);
-                    if (modelsIndex >= 0)
-                    {
-                        typeName = typeName[(modelsIndex + modelsToken.Length)..];
-                    }
-
-                    return typeName
-                        .Replace(modelPrefix, "")
-                        .Replace("`1", "")
-                        .Replace("+", ".");
-                }
-            };
+            options.CustomSchemaIds(type => GetSwaggerSchemaId(type));
 
             options.MapType<long>(() => new OpenApiSchema { Type = JsonSchemaType.String, Format = "long" });
 
@@ -263,6 +249,38 @@ public static class WebApplicationBuilderExtension
 
         builder.Services.AddSingleton<IHealthCheckPublisher, HealthCheckPublisher>();
         #endregion
+
+    }
+
+
+    /// <summary>
+    /// 根据模型类型及其实参生成 Swagger 组件名称
+    /// </summary>
+    private static string GetSwaggerSchemaId(Type type, bool qualifyName = false)
+    {
+
+        if (type.IsArray)
+        {
+            return $"{GetSwaggerSchemaId(type.GetElementType()!, true)}-Array{type.GetArrayRank()}";
+        }
+
+        var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
+        var name = definition.FullName ?? definition.Name;
+        const string modelsToken = "Models.";
+        var modelsIndex = name.IndexOf(modelsToken, StringComparison.Ordinal);
+        if (!qualifyName && !type.IsGenericType && modelsIndex >= 0)
+        {
+            name = name[(modelsIndex + modelsToken.Length)..];
+        }
+
+        name = name.Replace('+', '.');
+        if (type.IsGenericType)
+        {
+            name = Regex.Replace(name, @"`[0-9]+", "");
+            name += "-Of-" + string.Join("-And-", type.GetGenericArguments().Select(argument => GetSwaggerSchemaId(argument, true))) + "-End";
+        }
+
+        return Regex.Replace(name, @"[^a-zA-Z0-9._-]", match => $"-{(int)match.Value[0]:X4}-");
 
     }
 

@@ -2,6 +2,11 @@ namespace Application.Model.User.User;
 public class UserDto
 {
 
+    /// <summary>
+    /// 读取记录时的行版本
+    /// </summary>
+    public uint RowVersion { get; set; }
+
 
     /// <summary>
     /// 标识ID

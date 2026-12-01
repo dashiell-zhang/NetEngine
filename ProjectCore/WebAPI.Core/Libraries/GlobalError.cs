@@ -8,35 +8,42 @@ public class GlobalError
 {
 
     /// <summary>
-    /// 记录未处理异常的请求信息并返回统一错误响应
+    /// 返回统一错误响应，并在发生数据库并发冲突时提示刷新重试
     /// </summary>
     public static Task ErrorEvent(HttpContext httpContext)
     {
+
+        const int maxParameterPreviewLength = 102400;
         var feature = httpContext.Features.Get<IExceptionHandlerFeature>();
         var error = feature?.Error;
+        var logger = httpContext.RequestServices.GetRequiredService<ILogger<GlobalError>>();
+        var errorType = error?.GetType();
+        if (errorType?.FullName == "Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException" &&
+            errorType.Assembly.GetName().Name == "Microsoft.EntityFrameworkCore")
+        {
+            logger.LogWarning(error, "数据库并发冲突，请求编号 {TraceIdentifier}", httpContext.TraceIdentifier);
+            httpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return httpContext.Response.WriteAsJsonAsync(new { errMsg = "数据已发生变化，请刷新后重试" });
+        }
 
         var ret = new
         {
             errMsg = "系统全局内部异常"
         };
 
-        string path = httpContext.GetUrl();
-
         var parameters = httpContext.GetParameters();
-
-        var parametersStr = JsonHelper.ObjectToJson(parameters);
-
-        if (parametersStr.Length > 102400)
-        {
-            _ = parametersStr[..102400];
-        }
+        var parametersJson = JsonHelper.ObjectToJson(parameters);
+        bool truncated = parametersJson.Length > maxParameterPreviewLength;
+        object loggedParameters = truncated
+            ? new { truncated, preview = parametersJson[..maxParameterPreviewLength] }
+            : parameters;
 
         var authorization = httpContext.Request.Headers.Authorization.ToString();
 
         var content = new
         {
-            path,
-            parameters,
+            path = truncated ? httpContext.GetBaseUrl() + httpContext.Request.Path : httpContext.GetUrl(),
+            parameters = loggedParameters,
             authorization,
             error = new
             {
@@ -49,13 +56,12 @@ public class GlobalError
             }
         };
 
-        var logger = httpContext.RequestServices.GetRequiredService<ILogger<GlobalError>>();
-
         logger.LogError("全局异常：{Content}", JsonHelper.ObjectToJson(content));
 
         httpContext.Response.StatusCode = 400;
 
         return httpContext.Response.WriteAsJsonAsync(ret);
+
     }
 
 }

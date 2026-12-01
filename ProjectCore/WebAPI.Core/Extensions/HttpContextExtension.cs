@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Http.Extensions;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.IdentityModel.JsonWebTokens;
 using System.IO.Compression;
 using System.Text;
@@ -77,19 +79,15 @@ public static class HttpContextExtension
 
 
     /// <summary>
-    /// 获取基础Url信息
+    /// 获取包含应用路径前缀且不带末尾斜杠的基础 URL
     /// </summary>
     /// <returns></returns>
     public static string GetBaseUrl(this HttpContext httpContext)
     {
-        var url = $"{httpContext.Request.Scheme}://{httpContext.Request.Host.Host}";
 
-        if (httpContext.Request.Host.Port != null)
-        {
-            url += $":{httpContext.Request.Host.Port}";
-        }
+        var request = httpContext.Request;
+        return UriHelper.BuildAbsolute(request.Scheme, request.Host, request.PathBase).TrimEnd('/');
 
-        return url;
     }
 
 
@@ -140,6 +138,7 @@ public static class HttpContextExtension
     /// <remarks>排除Body中的文件信息</remarks>
     public static Dictionary<string, string> GetParameters(this HttpContext httpContext)
     {
+
         var context = httpContext;
 
         Dictionary<string, string> parameters = [];
@@ -151,7 +150,9 @@ public static class HttpContextExtension
             parameters.Add(query.Key, query.Value.ToString());
         }
 
-        if (context.Request.ContentLength != null && context.Request.ContentLength != 0)
+        var canHaveBody = context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody
+            ?? (context.Request.ContentLength > 0);
+        if (canHaveBody)
         {
             if (context.Request.HasFormContentType)
             {
@@ -176,6 +177,7 @@ public static class HttpContextExtension
         }
 
         return parameters;
+
     }
 
 

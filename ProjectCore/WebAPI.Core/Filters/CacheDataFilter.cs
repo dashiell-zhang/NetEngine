@@ -3,6 +3,7 @@ using DistributedLock;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Options;
 using System.Text.Json;
 using WebAPI.Core.Extensions;
 
@@ -44,79 +45,68 @@ public class CacheDataFilter : Attribute, IAsyncActionFilter
 
         try
         {
-            var request = context.HttpContext.Request;
-            var keyData = new
+            try
             {
-                Action = context.ActionDescriptor.DisplayName,
-                request.Method,
-                PathBase = request.PathBase.Value,
-                Path = request.Path.Value,
-                RouteValues = context.RouteData.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToDictionary(pair => pair.Key, pair => pair.Value),
-                Parameters = context.HttpContext.GetParameters(),
-                Authorization = IsUseToken ? request.Headers.Authorization.ToString() : null
-            };
-
-            cacheKey = "CacheData_" + CryptoHelper.MD5HashData(JsonHelper.ObjectToJson(keyData));
-
-            var cacheInfo = await distributedCache.GetAsync<CachedResponse>(cacheKey, cancellationToken);
-
-            if (cacheInfo != null)
-            {
-                context.Result = cacheInfo.ToObjectResult();
-
-                return;
-            }
-            else
-            {
-                var distributedLock = context.HttpContext.RequestServices.GetRequiredService<IDistributedLock>();
-
-                while (true)
+                var request = context.HttpContext.Request;
+                var keyData = new
                 {
-                    var expiryTime = TimeSpan.FromSeconds(60);
+                    Action = context.ActionDescriptor.DisplayName,
+                    request.Method,
+                    PathBase = request.PathBase.Value,
+                    Path = request.Path.Value,
+                    RouteValues = context.RouteData.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToDictionary(pair => pair.Key, pair => pair.Value),
+                    Parameters = context.HttpContext.GetParameters(),
+                    Authorization = IsUseToken ? request.Headers.Authorization.ToString() : null
+                };
 
-                    lockHandle = await distributedLock.TryLockAsync(cacheKey, expiryTime, cancellationToken: cancellationToken);
-                    if (lockHandle != null)
+                cacheKey = "CacheData_" + CryptoHelper.MD5HashData(JsonHelper.ObjectToJson(keyData));
+                var cacheInfo = await distributedCache.GetAsync<CachedResponse>(cacheKey, cancellationToken);
+
+                if (cacheInfo == null)
+                {
+                    var distributedLock = context.HttpContext.RequestServices.GetRequiredService<IDistributedLock>();
+                    do
                     {
-                        break;
-                    }
-                    else
-                    {
-                        await Task.Delay(200, cancellationToken);
+                        lockHandle = await distributedLock.TryLockAsync(cacheKey, TimeSpan.FromSeconds(60), cancellationToken: cancellationToken);
+                        if (lockHandle == null)
+                        {
+                            await Task.Delay(200, cancellationToken);
+                        }
 
                         cacheInfo = await distributedCache.GetAsync<CachedResponse>(cacheKey, cancellationToken);
+                    } while (lockHandle == null && cacheInfo == null);
+                }
 
-                        if (cacheInfo != null)
-                        {
-                            context.Result = cacheInfo.ToObjectResult();
-
-                            return;
-                        }
-                    }
+                if (cacheInfo != null)
+                {
+                    context.Result = cacheInfo.ToObjectResult();
+                    return;
                 }
             }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<CacheDataFilter>>();
-            logger.LogError(ex, "缓存模块异常-In");
-        }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<CacheDataFilter>>();
+                logger.LogError(ex, "缓存模块异常-In");
+            }
 
-        try
-        {
             var actionExecutedContext = await next();
 
             try
             {
                 if (actionExecutedContext.Result is ObjectResult objectResult && objectResult.Value != null)
                 {
+                    var jsonOptions = context.HttpContext.RequestServices.GetRequiredService<IOptions<JsonOptions>>().Value.JsonSerializerOptions;
                     var cachedResponse = new CachedResponse
                     {
                         StatusCode = objectResult.StatusCode ?? (objectResult.Value as ProblemDetails)?.Status ?? context.HttpContext.Response.StatusCode,
-                        Value = objectResult.Value
+                        IsStringResult = objectResult.Value is string,
+                        Value = objectResult.Value is string text
+                            ? JsonSerializer.SerializeToElement(text)
+                            : JsonSerializer.SerializeToElement(objectResult.Value, jsonOptions)
                     };
                     await distributedCache.SetAsync(cacheKey, cachedResponse, TimeSpan.FromSeconds(TTL), cancellationToken: cancellationToken);
                 }
@@ -163,9 +153,15 @@ public class CacheDataFilter : Attribute, IAsyncActionFilter
 
 
         /// <summary>
-        /// 原始返回值 读取缓存后以 JSON 元素表示
+        /// 原始返回值是否为字符串，用于恢复 MVC 的字符串格式协商
         /// </summary>
-        public object? Value { get; set; }
+        public bool IsStringResult { get; set; }
+
+
+        /// <summary>
+        /// 保存原始字符串或按 MVC 配置序列化的 JSON 值
+        /// </summary>
+        public JsonElement Value { get; set; }
 
 
         /// <summary>
@@ -174,7 +170,7 @@ public class CacheDataFilter : Attribute, IAsyncActionFilter
         public ObjectResult ToObjectResult()
         {
 
-            var value = Value is JsonElement { ValueKind: JsonValueKind.String } element ? element.GetString() : Value;
+            object? value = IsStringResult ? Value.GetString() : Value;
             return new ObjectResult(value) { StatusCode = StatusCode };
 
         }

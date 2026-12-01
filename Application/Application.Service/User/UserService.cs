@@ -35,6 +35,7 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
         var user = db.User.Where(t => t.Id == targetUserId).Select(t => new UserDto
         {
             Id = t.Id,
+            RowVersion = t.RowVersion,
             Name = t.Name,
             UserName = t.UserName,
             Phone = t.Phone,
@@ -111,6 +112,7 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
             .Select(t => new UserDto
             {
                 Id = t.Id,
+                RowVersion = t.RowVersion,
                 Name = t.Name,
                 UserName = t.UserName,
                 Phone = t.Phone,
@@ -185,6 +187,11 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
     public async Task<long?> CreateUserAsync(long actorUserId, EditUserDto createUser)
     {
 
+        if (string.IsNullOrWhiteSpace(createUser.Password))
+        {
+            throw new CustomException("密码不可以为空");
+        }
+
         await using var roleLock = await distLock.LockAsync(RoleService.AssignmentLockKey);
         string key = "userName:" + createUser.UserName.ToLower();
 
@@ -250,6 +257,11 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
     public async Task<bool> UpdateUserAsync(long actorUserId, long targetUserId, EditUserDto updateUser)
     {
 
+        if (updateUser.Password is { Length: > 0 } && string.IsNullOrWhiteSpace(updateUser.Password))
+        {
+            throw new CustomException("密码不能只包含空白字符");
+        }
+
         await using var roleLock = await distLock.LockAsync(RoleService.AssignmentLockKey);
         string key = "userName:" + updateUser.UserName.ToLower();
 
@@ -265,6 +277,8 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
 
                     if (user != null)
                     {
+                        user.EnsureRowVersion(updateUser.RowVersion);
+
                         var roleIds = ParseSelectedRoleIds(updateUser.RoleIds);
                         var phone = UserPhoneBinding.RequirePhone(updateUser.Phone);
                         await using var phoneLock = await UserPhoneBinding.LockAsync(distLock, phone);
@@ -278,7 +292,7 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
                         user.Phone = phone;
                         user.Email = updateUser.Email;
 
-                        if (updateUser.Password != "default")
+                        if (!string.IsNullOrEmpty(updateUser.Password))
                         {
                             user.Password = Convert.ToBase64String(KeyDerivation.Pbkdf2(updateUser.Password, Encoding.UTF8.GetBytes(user.Id.ToString()), KeyDerivationPrf.HMACSHA256, 1000, 32));
                         }

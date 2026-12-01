@@ -1,3 +1,4 @@
+using Common;
 using System.Reflection;
 
 namespace TaskService.Core.ScheduleTask;
@@ -7,6 +8,10 @@ namespace TaskService.Core.ScheduleTask;
 /// </summary>
 public class ScheduleTaskInfo
 {
+
+    // 仅由调度循环记录已经结束的表达式
+    private string? exhaustedCron;
+
 
     /// <summary>
     /// 任务名称
@@ -54,5 +59,34 @@ public class ScheduleTaskInfo
     /// 上次执行未完成时跳过本次触发
     /// </summary>
     public bool SkipIfRunning { get; set; }
+
+
+    /// <summary>
+    /// 计算下一次触发时间，已结束的表达式只在 Cron 改变后从当前时间重新计算
+    /// </summary>
+    internal DateTimeOffset? GetNextOccurrence(DateTimeOffset now)
+    {
+
+        var cron = Cron;
+        if (exhaustedCron != null)
+        {
+            if (cron == exhaustedCron)
+            {
+                return null;
+            }
+
+            LastTime = now;
+            exhaustedCron = null;
+        }
+
+        LastTime ??= now;
+        var nextTime = CronHelper.GetNextOccurrence(cron, LastTime.Value);
+        if (nextTime == null)
+        {
+            exhaustedCron = cron;
+        }
+        return nextTime;
+
+    }
 
 }

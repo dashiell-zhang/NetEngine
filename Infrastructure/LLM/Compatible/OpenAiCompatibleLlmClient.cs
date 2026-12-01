@@ -70,6 +70,11 @@ public abstract class OpenAiCompatibleLlmClient<TSetting>(HttpClient httpClient,
             throw new InvalidOperationException($"{ProviderName} response is empty.");
         }
 
+        if (dto.Error is JsonElement error)
+        {
+            throw new InvalidOperationException(ExtractErrorMessage(error) ?? $"{ProviderName} returned an error.");
+        }
+
         return Map(dto);
     }
 
@@ -258,7 +263,7 @@ public abstract class OpenAiCompatibleLlmClient<TSetting>(HttpClient httpClient,
 
 
     /// <summary>
-    /// 提取 OpenAI 兼容流式错误消息
+    /// 提取 OpenAI 兼容响应中的错误消息、错误码和类型
     /// </summary>
     private static string? ExtractErrorMessage(JsonElement error)
     {
@@ -276,8 +281,8 @@ public abstract class OpenAiCompatibleLlmClient<TSetting>(HttpClient httpClient,
         var message = error.TryGetProperty("message", out var messageNode) && messageNode.ValueKind == JsonValueKind.String
             ? messageNode.GetString()
             : null;
-        var code = error.TryGetProperty("code", out var codeNode) && codeNode.ValueKind == JsonValueKind.String
-            ? codeNode.GetString()
+        var code = error.TryGetProperty("code", out var codeNode) && codeNode.ValueKind is JsonValueKind.String or JsonValueKind.Number
+            ? codeNode.ToString()
             : null;
         var type = error.TryGetProperty("type", out var typeNode) && typeNode.ValueKind == JsonValueKind.String
             ? typeNode.GetString()
@@ -402,6 +407,12 @@ public abstract class OpenAiCompatibleLlmClient<TSetting>(HttpClient httpClient,
         [JsonPropertyName("usage")]
         public UsageDto? Usage { get; set; }
 
+
+        /// <summary>
+        /// 供应商返回的错误详情
+        /// </summary>
+        [JsonPropertyName("error")]
+        public JsonElement? Error { get; set; }
 
     }
 

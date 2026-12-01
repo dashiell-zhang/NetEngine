@@ -163,15 +163,13 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
     }
 
     /// <summary>
-    /// 执行已经领取成功的队列任务
+    /// 执行已经领取的队列任务，按方法声明的返回类型提取默认回调参数
     /// </summary>
     private async Task RunActionAsync(QueueTaskInfo queueTaskInfo, long queueTaskId, CancellationToken cancellationToken)
     {
         CancellationTokenSource? renewLeaseTokenSource = null;
         Task? renewLeaseTask = null;
         IDistributedLockHandle? lockActionState = null;
-        object? returnObject = null;
-        bool isReturnVoid = false;
 
         try
         {
@@ -194,8 +192,6 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
                 return;
             }
 
-            isReturnVoid = queueTaskInfo.Method.ReturnType.FullName == "System.Void";
-
             var parameterType = queueTaskInfo.Method.GetParameters().FirstOrDefault()?.ParameterType;
 
             Type serviceType = queueTaskInfo.Method.DeclaringType!;
@@ -206,13 +202,14 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
             renewLeaseTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             renewLeaseTask = RenewLeaseAsync(queueTaskId, queueTaskInfo, lockActionState, renewLeaseTokenSource.Token);
 
+            object? invocation;
             if (parameterType != null)
             {
                 if (queueTask.Parameter != null)
                 {
                     var parameter = jsonCloneObject.MakeGenericMethod(parameterType).Invoke(null, [queueTask.Parameter])!;
 
-                    returnObject = queueTaskInfo.Method.Invoke(serviceInstance, [parameter]);
+                    invocation = queueTaskInfo.Method.Invoke(serviceInstance, [parameter]);
                 }
                 else
                 {
@@ -221,23 +218,23 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
             }
             else
             {
-                returnObject = queueTaskInfo.Method.Invoke(serviceInstance, null);
+                invocation = queueTaskInfo.Method.Invoke(serviceInstance, null);
             }
 
-            if (returnObject is Task task)
+            var returnType = queueTaskInfo.Method.ReturnType;
+            object? callbackResult = null;
+            if (invocation is Task task)
             {
                 await task;
 
-                var resultProperty = task.GetType().GetProperty("Result");
-                returnObject = resultProperty?.GetValue(task);
-
-                if (returnObject?.GetType().FullName == "System.Threading.Tasks.VoidTaskResult")
+                if (queueTask.CallbackName is not null && queueTask.CallbackParameter is null
+                    && returnType.IsGenericType && returnType.GetGenericTypeDefinition() == typeof(Task<>))
                 {
-                    returnObject = null;
+                    callbackResult = returnType.GetProperty(nameof(Task<object>.Result))!.GetValue(task);
                 }
             }
 
-            await store.CompleteTaskAsync(queueTaskId, workerId, isReturnVoid, returnObject, cancellationToken);
+            await store.CompleteTaskAsync(queueTaskId, workerId, returnType == typeof(void), callbackResult, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

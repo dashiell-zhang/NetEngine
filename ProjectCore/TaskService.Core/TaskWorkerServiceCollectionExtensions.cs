@@ -2,6 +2,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using global::QueueTask.Database;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using TaskService.Core.QueueTask;
 using TaskService.Core.ScheduleTask;
 
@@ -87,6 +89,42 @@ internal sealed class TaskWorkerSelection(IReadOnlyList<Type> taskTypes)
         {
             throw new ArgumentException($"任务类型 {taskType.FullName} 必须是直接继承 TaskBase 的公开非抽象类", nameof(taskType));
         }
+
+    }
+
+
+    /// <summary>
+    /// 校验任务方法的返回类型和执行器可传入的参数数量
+    /// </summary>
+    internal static void ValidateMethodSignature(MethodInfo method, string taskKind, string taskName)
+    {
+
+        var returnType = method.ReturnType;
+        bool isSyncVoid = returnType == typeof(void) && !method.IsDefined(typeof(AsyncStateMachineAttribute), inherit: false);
+        bool isTask = returnType == typeof(Task) || (returnType.IsGenericType && returnType.GetGenericTypeDefinition() == typeof(Task<>));
+        if (!isSyncVoid && !isTask)
+        {
+            var actualReturnType = returnType == typeof(void) ? "async void (System.Void)" : returnType.ToString();
+            throw new InvalidOperationException($"{taskKind} {taskName} 的方法 {FormatMethod(method)} 的实际返回类型为 {actualReturnType}，只允许同步 void、Task 或 Task<T>");
+        }
+
+        var parameterCount = method.GetParameters().Length;
+        if (parameterCount > 1)
+        {
+            throw new InvalidOperationException($"{taskKind} {taskName} 的方法 {FormatMethod(method)} 声明了 {parameterCount} 个参数，任务方法最多允许一个参数");
+        }
+
+    }
+
+
+    /// <summary>
+    /// 用声明类型、方法名和参数类型区分不同任务类及重载
+    /// </summary>
+    internal static string FormatMethod(MethodInfo method)
+    {
+
+        var parameters = string.Join(", ", method.GetParameters().Select(parameter => parameter.ParameterType.ToString()));
+        return $"{method.DeclaringType}.{method.Name}({parameters})";
 
     }
 

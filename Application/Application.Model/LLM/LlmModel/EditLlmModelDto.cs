@@ -9,6 +9,12 @@ public class EditLlmModelDto
 {
 
     /// <summary>
+    /// 打开表单时的行版本，更新时必传
+    /// </summary>
+    public uint? RowVersion { get; set; }
+
+
+    /// <summary>
     /// 模型显示名称
     /// </summary>
     [Required(ErrorMessage = "名称不可以空")]

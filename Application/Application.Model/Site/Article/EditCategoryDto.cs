@@ -8,6 +8,11 @@ namespace Application.Model.Site.Article;
 public class EditCategoryDto
 {
 
+    /// <summary>
+    /// 打开表单时的行版本，更新时必传
+    /// </summary>
+    public uint? RowVersion { get; set; }
+
 
     /// <summary>
     /// 名称

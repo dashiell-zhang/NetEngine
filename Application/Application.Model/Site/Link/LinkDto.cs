@@ -6,6 +6,10 @@ namespace Application.Model.Site.Link;
 public class LinkDto
 {
 
+    /// <summary>
+    /// 读取记录时的行版本
+    /// </summary>
+    public uint RowVersion { get; set; }
 
 
     /// <summary>

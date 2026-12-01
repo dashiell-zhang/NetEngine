@@ -63,6 +63,7 @@ public class LlmAppService(DatabaseContext db, IdService idService, ILlmClientFa
                 .Select(t => new LlmAppDto
                 {
                     Id = t.Id,
+                    RowVersion = t.RowVersion,
                     Code = t.Code,
                     Name = t.Name,
                     LlmModelId = t.LlmModelId,
@@ -153,13 +154,6 @@ public class LlmAppService(DatabaseContext db, IdService idService, ILlmClientFa
     public async Task<bool> UpdateLlmAppAsync(long actorUserId, long id, EditLlmAppDto updateLlmApp)
     {
 
-        var llmApp = await db.LlmApp.Where(t => t.Id == id && t.DeleteTime == null).FirstOrDefaultAsync();
-
-        if (llmApp == null)
-        {
-            throw new CustomException("无效的 id");
-        }
-
         var code = updateLlmApp.Code.Trim();
         var name = updateLlmApp.Name.Trim();
         var promptTemplate = updateLlmApp.PromptTemplate.Trim();
@@ -177,6 +171,15 @@ public class LlmAppService(DatabaseContext db, IdService idService, ILlmClientFa
         {
             throw new CustomException("当前关联模型正在处理中，请稍后重试");
         }
+
+        var llmApp = await db.LlmApp.Where(t => t.Id == id && t.DeleteTime == null).FirstOrDefaultAsync();
+
+        if (llmApp == null)
+        {
+            throw new CustomException("无效的 id");
+        }
+
+        llmApp.EnsureRowVersion(updateLlmApp.RowVersion);
 
         var isHave = await db.LlmApp.Where(t => t.Id != id && t.Code == code && t.DeleteTime == null).AnyAsync();
         if (isHave)

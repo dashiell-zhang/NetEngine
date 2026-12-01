@@ -614,6 +614,7 @@
             editId = row.Id;
             editLlmApp = new EditLlmAppDto
             {
+                RowVersion = row.RowVersion,
                 Code = row.Code,
                 Name = row.Name,
                 LlmModelId = row.LlmModelId,

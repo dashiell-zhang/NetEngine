@@ -173,6 +173,7 @@
         if (link != null)
         {
             linkId = link.Id;
+            editLink.RowVersion = link.RowVersion;
             editLink.Name = link.Name;
             editLink.Url = link.Url;
             editLink.Sort = link.Sort;

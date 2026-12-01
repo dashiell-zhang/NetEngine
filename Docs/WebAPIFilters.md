@@ -98,8 +98,8 @@ CacheData_<MD5>
 1. 命中缓存时直接返回带原 HTTP 状态码的 `ObjectResult`，不再执行 Action
 2. 未命中时尝试获取 60 秒分布式锁
 3. 未获得锁的请求每 200 毫秒检查一次缓存
-4. 获得锁的请求执行 Action，并缓存非空的 `ObjectResult.Value` 及其 HTTP 状态码
-5. Action 完成后释放锁
+4. 获得锁后再次读取缓存。命中时直接返回；仍未命中时执行 Action，并缓存非空的 `ObjectResult.Value` 及其 HTTP 状态码。JSON 日期沿用宿主 MVC 配置的格式和精度
+5. 请求完成缓存检查或写入后释放持有的锁
 
 当前防击穿锁不会自动续期。Action 执行超过 60 秒时，锁可能到期并允许其他请求再次回源
 
@@ -135,19 +135,15 @@ public Task<ArticleDto?> GetArticle(long id)
 - Action 结果是 `ObjectResult`
 - 返回值不为 `null`
 
-ETag 根据返回值 JSON 的 SHA-256 Base64 摘要生成，并使用双引号包裹。客户端下次请求可以携带：
+过滤器根据 MVC 格式化后的内容生成弱 ETag，同一内容在压缩和未压缩时共用一个标签。客户端可在下次 GET 请求中原样回传该标签，例如：
 
 ```http
-If-None-Match: "上一次响应中的ETag"
+If-None-Match: W/"abc123"
 ```
 
-完全匹配时返回 `304 Not Modified`，否则在响应头写入新的 `ETag`
+`If-None-Match` 支持单个标签或逗号分隔的标签列表。任一标签与当前标签的引号内值相同（忽略 `W/` 前缀），或者请求使用 `If-None-Match: *` 且存在当前表示时，返回 `304 Not Modified` 和当前 ETag，响应体为空。标签均未命中时返回 `200 OK`、当前 ETag 和完整响应体
 
-该过滤器在 Action 执行完成后计算 ETag，不会跳过数据库查询或业务执行。它用于减少响应体传输，不等同于服务端结果缓存
-
-过滤器执行时 MVC 结果可能尚未真正写入响应，因此只建议用于正常返回 200 对象结果的查询 Action，不要用于通过不同 `ObjectResult` 状态码表达多种结果的接口
-
-当前实现只处理完整的 ETag 精确匹配，没有专门处理弱 ETag 或复杂的多值条件请求
+每次请求仍会执行 Action 并格式化结果。过滤器会在内存中缓冲完整响应体，适用于大小可控的查询结果
 
 ## QueueLimitFilter
 

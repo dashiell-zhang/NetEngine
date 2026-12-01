@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Data;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 #if !BROWSER
 using NPOI.HSSF.UserModel;
@@ -16,6 +17,9 @@ namespace Common;
 /// </summary>
 public partial class DataHelper
 {
+
+    // 保留跳过空行前的工作表行号，随 DataRow 一起回收
+    private static readonly ConditionalWeakTable<DataRow, StrongBox<int>> excelRowNumbers = new();
 
     /// <summary>
     /// 将datatable 转换成 实体List
@@ -39,13 +43,11 @@ public partial class DataHelper
 
                 foreach (DataColumn dc in dr.Table.Columns)
                 {
-                    object drValue = dr[dc.ColumnName];
-
                     PropertyInfo? pi = model.GetType().GetProperty(dc.ColumnName);
 
-                    if (pi != null && pi.CanWrite && (drValue != null && !Convert.IsDBNull(drValue)))
+                    if (pi != null && pi.CanWrite && !dr.IsNull(dc))
                     {
-                        SetPropertyValue(model, pi, drValue);
+                        SetPropertyValue(model, pi, dr, dc);
                     }
                 }
 
@@ -80,17 +82,15 @@ public partial class DataHelper
 
                 foreach (DataColumn dc in dr.Table.Columns)
                 {
-                    object drValue = dr[dc.ColumnName];
-
                     var properties = model.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public).ToList();
 
                     var displayNamePI = properties.Where(p => p.CustomAttributes.Where(t => t.AttributeType.Name == "DisplayNameAttribute").Select(t => t.ConstructorArguments.Select(v => v.Value?.ToString()).FirstOrDefault()).FirstOrDefault() == dc.ColumnName).FirstOrDefault();
 
                     PropertyInfo? pi = model.GetType().GetProperty(dc.ColumnName) ?? displayNamePI;
 
-                    if (pi != null && pi.CanWrite && (drValue != null && !Convert.IsDBNull(drValue)))
+                    if (pi != null && pi.CanWrite && !dr.IsNull(dc))
                     {
-                        SetPropertyValue(model, pi, drValue);
+                        SetPropertyValue(model, pi, dr, dc);
                     }
                 }
 
@@ -121,10 +121,12 @@ public partial class DataHelper
 
 
     /// <summary>
-    /// 设置 DataRow 值到实体属性
+    /// 将单元格赋给实体属性，整数属性拒绝带小数部分的数值
     /// </summary>
-    private static void SetPropertyValue<T>(T model, PropertyInfo pi, object drValue) where T : class
+    private static void SetPropertyValue<T>(T model, PropertyInfo pi, DataRow row, DataColumn column) where T : class
     {
+
+        object drValue = row[column];
         Type propertyType = pi.PropertyType;
         Type targetType = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
         bool isNullable = Nullable.GetUnderlyingType(propertyType) != null || !propertyType.IsValueType;
@@ -168,6 +170,17 @@ public partial class DataHelper
         }
         else
         {
+            if (Type.GetTypeCode(targetType) is >= TypeCode.SByte and <= TypeCode.UInt64 && drValue switch
+            {
+                double number => !double.IsInteger(number),
+                float number => !float.IsInteger(number),
+                decimal number => !decimal.IsInteger(number),
+                _ => false
+            })
+            {
+                int rowNumber = excelRowNumbers.TryGetValue(row, out var sourceRow) ? sourceRow.Value : row.Table.Rows.IndexOf(row) + 1;
+                throw new CustomException($"第 {rowNumber} 行，列“{column.ColumnName}”的值“{drValueStr}”必须是整数");
+            }
             value = Convert.ChangeType(drValue, targetType, CultureInfo.CurrentCulture);
         }
 
@@ -194,6 +207,7 @@ public partial class DataHelper
 
             throw new Exception($"无法转换枚举：{value} => {enumType.FullName}");
         }
+
     }
 
 
@@ -253,13 +267,14 @@ public partial class DataHelper
 
 #if !BROWSER
     /// <summary>
-    /// 将excel导入到datatable
+    /// 将首个工作表导入 DataTable，有表头时按表头建列，无表头时按全表最右侧非空单元格建列
     /// </summary>
     /// <param name="filePath">excel路径</param>
     /// <param name="isHaveColumnName">是否包含列名</param>
     /// <returns>返回datatable</returns>
     public static DataTable? ExcelToDataTable(string filePath, bool isHaveColumnName)
     {
+
         string extension = Path.GetExtension(filePath);
 
         using var fs = File.OpenRead(filePath);
@@ -276,14 +291,25 @@ public partial class DataHelper
         }
 
         ISheet sheet = workbook.GetSheetAt(0);
-        IRow? firstRow = sheet.GetRow(0);
+        IRow? headerRow = isHaveColumnName ? sheet.GetRow(0) : null;
 
-        if (firstRow == null)
+        int cellCount = 0;
+        if (isHaveColumnName)
         {
-            return new DataTable();
+            if (headerRow == null)
+            {
+                return new DataTable();
+            }
+            cellCount = GetEffectiveColumnCount(headerRow, 0);
+        }
+        else
+        {
+            foreach (IRow row in sheet)
+            {
+                cellCount = GetEffectiveColumnCount(row, cellCount);
+            }
         }
 
-        int cellCount = GetEffectiveColumnCount(firstRow);
         DataTable dataTable = new();
         List<int> sourceColumnIndexes = [];
         DataFormatter formatter = new(CultureInfo.CurrentCulture);
@@ -292,9 +318,9 @@ public partial class DataHelper
         {
             string columnName;
 
-            if (isHaveColumnName)
+            if (headerRow != null)
             {
-                var headerCell = firstRow.GetCell(cellIndex);
+                var headerCell = headerRow.GetCell(cellIndex);
                 columnName = headerCell == null ? string.Empty : formatter.FormatCellValue(headerCell).Trim();
 
                 if (string.IsNullOrWhiteSpace(columnName))
@@ -336,23 +362,24 @@ public partial class DataHelper
             }
 
             dataTable.Rows.Add(dataRow);
+            excelRowNumbers.Add(dataRow, new StrongBox<int>(rowIndex + 1));
         }
 
         return dataTable;
 
-        static int GetEffectiveColumnCount(IRow row)
+        // 只检查已知列宽右侧的单元格，忽略尾部空白和仅设置了格式的单元格
+        static int GetEffectiveColumnCount(IRow row, int knownColumnCount)
         {
-            int lastCell = row.LastCellNum;
-            while (lastCell > 0)
+
+            for (int count = row.LastCellNum; count > knownColumnCount; count--)
             {
-                var cell = row.GetCell(lastCell - 1);
-                if (cell != null && IsCellHasValue(cell))
+                if (IsCellHasValue(row.GetCell(count - 1)))
                 {
-                    break;
+                    return count;
                 }
-                lastCell--;
             }
-            return lastCell;
+            return knownColumnCount;
+
         }
 
         //判断单元格是否包含有效值
@@ -408,100 +435,56 @@ public partial class DataHelper
                 _ => cell.ToString() ?? ""
             };
         }
+
     }
 
 
     /// <summary>
-    /// 将 List 数据转换为 Excel 文件流
+    /// 按声明类型的属性名导出 Excel
     /// </summary>
     public static byte[] ListToExcel<T>(List<T> list) where T : notnull, new()
-    {
-        //创建Excel文件的对象
-        using XSSFWorkbook book = new();
-
-        //添加一个sheet
-        ISheet sheet1 = book.CreateSheet("Sheet1");
-
-        //给sheet1添加第一行的头部标题
-        IRow row1 = sheet1.CreateRow(0);
-
-        T model = new();
-        var dict = PropertyHelper.GetProperties(model);
-
-        int x = 0;
-        foreach (var item in dict)
-        {
-            row1.CreateCell(x).SetCellValue(item.Key.ToString());
-            x++;
-        }
-
-        //将数据逐步写入sheet1各个行
-        int rowIndex = 1;
-        foreach (var item in list)
-        {
-            IRow rowtemp = sheet1.CreateRow(rowIndex);
-
-            dict = PropertyHelper.GetProperties(item);
-            int d = 0;
-            foreach (var it in dict)
-            {
-                ToExcelSetValue(rowtemp, d, it.Value);
-                d++;
-            }
-            rowIndex++;
-        }
-
-        using MemoryStream ms = new();
-        book.Write(ms);
-        var byteData = ms.ToArray();
-        return byteData;
-    }
+        => ExportList(list, useDisplayNames: false);
 
 
     /// <summary>
-    /// 将 List 数据转换为 Excel 文件流(使用DisplayName)
+    /// 按声明类型的属性显示名称导出 Excel
     /// </summary>
     public static byte[] ListToExcelDisplayName<T>(List<T> list) where T : notnull, new()
+        => ExportList(list, useDisplayNames: true);
+
+
+    /// <summary>
+    /// 从声明类型确定一次列名和属性，按同一顺序写入表头及各行数据
+    /// </summary>
+    private static byte[] ExportList<T>(List<T> list, bool useDisplayNames) where T : notnull
     {
-        //创建Excel文件的对象
+
+        var columns = PropertyHelper.GetColumnProperties(typeof(T))
+            .ToDictionary(property => useDisplayNames ? PropertyHelper.GetColumnDisplayName(property) : property.Name);
         using XSSFWorkbook book = new();
-
-        //添加一个sheet
-        ISheet sheet1 = book.CreateSheet("Sheet1");
-
-        //给sheet1添加第一行的头部标题
-        IRow row1 = sheet1.CreateRow(0);
-
-        T model = new();
-        var dict = PropertyHelper.GetPropertiesDisplayName(model);
-
-        int x = 0;
-        foreach (var item in dict)
+        var sheet = book.CreateSheet("Sheet1");
+        var header = sheet.CreateRow(0);
+        int columnIndex = 0;
+        foreach (var name in columns.Keys)
         {
-            row1.CreateCell(x).SetCellValue(item.Key.ToString());
-            x++;
+            header.CreateCell(columnIndex++).SetCellValue(name);
         }
 
-        //将数据逐步写入sheet1各个行
         int rowIndex = 1;
         foreach (var item in list)
         {
-            IRow rowtemp = sheet1.CreateRow(rowIndex);
-
-            dict = PropertyHelper.GetProperties(item);
-            int d = 0;
-            foreach (var it in dict)
+            var row = sheet.CreateRow(rowIndex++);
+            columnIndex = 0;
+            foreach (var property in columns.Values)
             {
-                ToExcelSetValue(rowtemp, d, it.Value);
-                d++;
+                ToExcelSetValue(row, columnIndex++, PropertyHelper.GetColumnValue(property, item));
             }
-            rowIndex++;
         }
 
-        using MemoryStream ms = new();
-        book.Write(ms);
-        var byteData = ms.ToArray();
-        return byteData;
+        using MemoryStream stream = new();
+        book.Write(stream);
+        return stream.ToArray();
+
     }
 
 

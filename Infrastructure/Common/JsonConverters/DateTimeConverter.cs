@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -30,7 +31,7 @@ public class DateTimeConverter : JsonConverter<DateTime>
     }
 
     /// <summary>
-    /// 从JSON读取日期时间
+    /// 优先按配置的格式读取 JSON 日期时间
     /// </summary>
     /// <param name="reader">JSON读取器</param>
     /// <param name="typeToConvert">目标类型</param>
@@ -38,14 +39,18 @@ public class DateTimeConverter : JsonConverter<DateTime>
     /// <returns>日期时间</returns>
     public override DateTime Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
+
         if (reader.TokenType == JsonTokenType.String)
         {
-            if (DateTime.TryParse(reader.GetString(), out DateTime date))
+            var text = reader.GetString();
+            if (DateTime.TryParseExact(text, formatString, CultureInfo.CurrentCulture, DateTimeStyles.RoundtripKind, out var date)
+                || DateTime.TryParse(text, out date))
             {
                 return date;
             }
         }
         return reader.GetDateTime();
+
     }
 
 

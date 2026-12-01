@@ -33,7 +33,7 @@ public static class HttpClientExtension
             using var httpResponse = await httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             httpResponse.EnsureSuccessStatusCode();
 
-            fileName = GetDownloadFileName(url, httpResponse, fileName);
+            fileName = GetDownloadFileName(httpResponse, httpClient.BaseAddress, url, fileName);
 
             string filePath = Path.Combine(folderPath, fileName);
             tempFilePath = filePath + "." + Guid.NewGuid().ToString("N") + ".download";
@@ -63,16 +63,23 @@ public static class HttpClientExtension
 
 
     /// <summary>
-    /// 获取下载文件名
+    /// 按显式文件名、响应头和最终请求地址的顺序获取下载文件名
     /// </summary>
-    private static string GetDownloadFileName(string url, HttpResponseMessage httpResponse, string? fileName)
+    private static string GetDownloadFileName(HttpResponseMessage httpResponse, Uri? baseAddress, string url, string? fileName)
     {
+
         fileName = string.IsNullOrWhiteSpace(fileName) ? httpResponse.Content.Headers.ContentDisposition?.FileNameStar : fileName;
         fileName = string.IsNullOrWhiteSpace(fileName) ? httpResponse.Content.Headers.ContentDisposition?.FileName : fileName;
 
-        if (string.IsNullOrWhiteSpace(fileName) && Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        if (string.IsNullOrWhiteSpace(fileName))
         {
-            fileName = System.Web.HttpUtility.UrlDecode(Path.GetFileName(uri.LocalPath));
+            var requestUri = httpResponse.RequestMessage?.RequestUri;
+            if (requestUri is not { IsAbsoluteUri: true })
+            {
+                Uri.TryCreate(baseAddress, url, out requestUri);
+            }
+
+            fileName = Path.GetFileName(requestUri?.LocalPath);
         }
 
         if (string.IsNullOrWhiteSpace(fileName))
@@ -84,6 +91,7 @@ public static class HttpClientExtension
         fileName = Path.GetFileName(fileName);
 
         return string.IsNullOrWhiteSpace(fileName) ? Guid.NewGuid().ToString("N") : fileName;
+
     }
 #endif
 
@@ -102,7 +110,7 @@ public static class HttpClientExtension
     {
         using HttpRequestMessage request = new()
         {
-            RequestUri = new Uri(url),
+            RequestUri = new Uri(url, UriKind.RelativeOrAbsolute),
             Method = HttpMethod.Get,
             Version = httpClient.DefaultRequestVersion,
             VersionPolicy = httpClient.DefaultVersionPolicy
@@ -130,7 +138,7 @@ public static class HttpClientExtension
     {
         using HttpRequestMessage request = new()
         {
-            RequestUri = new Uri(url),
+            RequestUri = new Uri(url, UriKind.RelativeOrAbsolute),
             Method = HttpMethod.Post,
             Version = httpClient.DefaultRequestVersion,
             VersionPolicy = httpClient.DefaultVersionPolicy
@@ -173,7 +181,7 @@ public static class HttpClientExtension
     {
         using HttpRequestMessage request = new()
         {
-            RequestUri = new Uri(url),
+            RequestUri = new Uri(url, UriKind.RelativeOrAbsolute),
             Method = HttpMethod.Delete,
             Version = httpClient.DefaultRequestVersion,
             VersionPolicy = httpClient.DefaultVersionPolicy
@@ -201,7 +209,7 @@ public static class HttpClientExtension
     {
         using HttpRequestMessage request = new()
         {
-            RequestUri = new Uri(url),
+            RequestUri = new Uri(url, UriKind.RelativeOrAbsolute),
             Method = HttpMethod.Post,
             Version = httpClient.DefaultRequestVersion,
             VersionPolicy = httpClient.DefaultVersionPolicy
@@ -234,7 +242,7 @@ public static class HttpClientExtension
     {
         using HttpRequestMessage request = new()
         {
-            RequestUri = new Uri(url),
+            RequestUri = new Uri(url, UriKind.RelativeOrAbsolute),
             Method = HttpMethod.Post,
             Version = httpClient.DefaultRequestVersion,
             VersionPolicy = httpClient.DefaultVersionPolicy

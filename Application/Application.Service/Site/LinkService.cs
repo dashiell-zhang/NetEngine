@@ -43,6 +43,7 @@ public class LinkService(DatabaseContext db, IdService idService) : ILinkService
             result.List = await query.OrderBy(t => t.Sort).ThenByDescending(t => t.Id).Select(t => new LinkDto
             {
                 Id = t.Id,
+                RowVersion = t.RowVersion,
                 Name = t.Name,
                 Url = t.Url,
                 Sort = t.Sort,
@@ -64,6 +65,7 @@ public class LinkService(DatabaseContext db, IdService idService) : ILinkService
         var link = db.Link.Where(t => t.Id == linkId).Select(t => new LinkDto
         {
             Id = t.Id,
+            RowVersion = t.RowVersion,
             Name = t.Name,
             Url = t.Url,
             Sort = t.Sort,
@@ -111,6 +113,8 @@ public class LinkService(DatabaseContext db, IdService idService) : ILinkService
 
         if (link != null)
         {
+            link.EnsureRowVersion(updateLink.RowVersion);
+
             link.Name = updateLink.Name;
             link.Url = updateLink.Url;
             link.Sort = updateLink.Sort;

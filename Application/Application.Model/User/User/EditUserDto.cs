@@ -8,6 +8,12 @@ public class EditUserDto
 {
 
     /// <summary>
+    /// 打开表单时的行版本，更新时必传
+    /// </summary>
+    public uint? RowVersion { get; set; }
+
+
+    /// <summary>
     /// 名称
     /// </summary>
     [Required(ErrorMessage = "名称不可以空")]
@@ -35,10 +41,9 @@ public class EditUserDto
 
 
     /// <summary>
-    /// 密码
+    /// 新增时必填的密码，编辑时留空保留原密码
     /// </summary>
-    [Required(ErrorMessage = "密码不可以为空")]
-    public string Password { get; set; }
+    public string? Password { get; set; }
 
 
 

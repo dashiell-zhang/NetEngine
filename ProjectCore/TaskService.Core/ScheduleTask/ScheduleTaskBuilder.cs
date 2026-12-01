@@ -2,7 +2,6 @@ using global::QueueTask.Database.Models;
 using Common;
 using System.Reflection;
 using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
 
 namespace TaskService.Core.ScheduleTask;
 /// <summary>
@@ -21,29 +20,29 @@ public class ScheduleTaskBuilder
 
 
     /// <summary>
-    /// 从任务类自身声明的公开方法建立定时任务定义和已有带参实例
+    /// 校验任务名称和签名，从任务类自身声明的公开方法建立定时任务定义和已有带参实例
     /// </summary>
     public static void Builder(Type cls, List<TaskSetting> taskSettings)
     {
 
         TaskWorkerSelection.ValidateTaskType(cls);
-        var taskList = cls.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
-            .Where(method => method.IsDefined(typeof(ScheduleTaskAttribute), inherit: false));
+        var taskList = cls.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly);
 
         foreach (var method in taskList)
         {
-            bool isAsyncVoid = method.ReturnType == typeof(void) && method.GetCustomAttribute<AsyncStateMachineAttribute>() != null;
+            var attribute = method.GetCustomAttribute<ScheduleTaskAttribute>(inherit: false);
+            if (attribute == null) continue;
 
-            if (isAsyncVoid)
+            string name = attribute.Name;
+            if (string.IsNullOrWhiteSpace(name))
             {
-                throw new Exception($"{method.Name}返回类型暂不支持 async void 的返回类型方法，请调整为 async Task");
+                throw new InvalidOperationException($"定时任务方法 {TaskWorkerSelection.FormatMethod(method)} 必须指定非空且非纯空白的 Name");
             }
 
-            string name = method.CustomAttributes.Where(t => t.AttributeType == typeof(ScheduleTaskAttribute)).FirstOrDefault()!.NamedArguments.Where(t => t.MemberName == "Name" && t.TypedValue.Value != null).Select(t => t.TypedValue.Value!.ToString()).FirstOrDefault()!;
+            TaskWorkerSelection.ValidateMethodSignature(method, "定时任务", name);
 
-            string cron = method.CustomAttributes.Where(t => t.AttributeType == typeof(ScheduleTaskAttribute)).FirstOrDefault()!.NamedArguments.Where(t => t.MemberName == "Cron" && t.TypedValue.Value != null).Select(t => t.TypedValue.Value!.ToString()).FirstOrDefault()!;
-
-            bool skipIfRunning = (bool?)method.CustomAttributes.Where(t => t.AttributeType == typeof(ScheduleTaskAttribute)).FirstOrDefault()!.NamedArguments.Where(t => t.MemberName == "SkipIfRunning").Select(t => t.TypedValue.Value).FirstOrDefault() ?? false;
+            string cron = attribute.Cron;
+            bool skipIfRunning = attribute.SkipIfRunning;
 
             CronHelper.Validate(cron);
             var parameterType = method.GetParameters().FirstOrDefault()?.ParameterType;
@@ -121,19 +120,7 @@ public class ScheduleTaskBuilder
     private static InvalidOperationException DuplicateName(string name, MethodInfo existing, MethodInfo incoming)
     {
 
-        return new InvalidOperationException($"重复的定时任务名称 {name}，冲突方法为 {FormatMethod(existing)} 和 {FormatMethod(incoming)}");
-
-    }
-
-
-    /// <summary>
-    /// 用声明类型、方法名和参数类型区分不同任务类及重载
-    /// </summary>
-    private static string FormatMethod(MethodInfo method)
-    {
-
-        var parameters = string.Join(", ", method.GetParameters().Select(parameter => parameter.ParameterType.ToString()));
-        return $"{method.DeclaringType}.{method.Name}({parameters})";
+        return new InvalidOperationException($"重复的定时任务名称 {name}，冲突方法为 {TaskWorkerSelection.FormatMethod(existing)} 和 {TaskWorkerSelection.FormatMethod(incoming)}");
 
     }
 

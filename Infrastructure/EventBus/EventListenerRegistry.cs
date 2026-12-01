@@ -188,7 +188,7 @@ internal sealed record EventListener(Func<IServiceProvider, object> ResolveServi
         {
             arguments[^1] = invocationStopping.Token;
         }
-        var result = Method.Invoke(instance, arguments);
+        var result = Method.Invoke(instance, BindingFlags.DoNotWrapExceptions, binder: null, parameters: arguments, culture: null);
         if (result is Task task)
         {
             await task.ConfigureAwait(false);

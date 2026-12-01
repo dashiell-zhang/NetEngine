@@ -75,125 +75,42 @@ public partial class StringHelper
 
 
     /// <summary>
-    /// 过滤删除掉字符串中的 HTML 标签
+    /// 移除 HTML 标记并将正文中的 HTML 实体解码一次
     /// </summary>
-    /// <param name="htmlText"></param>
-    /// <returns></returns>
+    /// <param name="htmlText">待提取正文的 HTML</param>
+    /// <returns>解码后的纯文本</returns>
     public static string RemoveHtml(string htmlText)
     {
-        if (!string.IsNullOrEmpty(htmlText))
-        {
-            htmlText = WebUtility.HtmlDecode(htmlText);
 
-            //删除脚本
-            htmlText = RegexRemoveHtml1().Replace(htmlText, "");
-
-            //删除HTML
-
-            htmlText = RegexRemoveHtml2().Replace(htmlText, "");
-
-            htmlText = RegexRemoveHtml3().Replace(htmlText, "");
-
-            htmlText = RegexRemoveHtml4().Replace(htmlText, "");
-
-            htmlText = RegexRemoveHtml5().Replace(htmlText, "");
-
-            htmlText = RegexRemoveHtml6().Replace(htmlText, "\"");
-
-            htmlText = RegexRemoveHtml7().Replace(htmlText, "&");
-
-            htmlText = RegexRemoveHtml8().Replace(htmlText, "<");
-
-            htmlText = RegexRemoveHtml9().Replace(htmlText, ">");
-
-            htmlText = RegexRemoveHtml10().Replace(htmlText, " ");
-
-            htmlText = RegexRemoveHtml11().Replace(htmlText, "\xa1");
-
-            htmlText = RegexRemoveHtml12().Replace(htmlText, "\xa2");
-
-            htmlText = RegexRemoveHtml13().Replace(htmlText, "\xa3");
-
-            htmlText = RegexRemoveHtml14().Replace(htmlText, "\xa9");
-
-            htmlText = RegexRemoveHtml15().Replace(htmlText, "");
-
-            htmlText = htmlText.Replace("<", "");
-
-            htmlText = htmlText.Replace(">", "");
-
-            htmlText = htmlText.Replace("\r\n", "");
-
-            htmlText = htmlText.Trim();
-
-            return htmlText;
-        }
-        else
+        if (string.IsNullOrEmpty(htmlText))
         {
             return htmlText;
         }
+
+        var text = HtmlMarkupRegex().Replace(htmlText, string.Empty);
+        text = WebUtility.HtmlDecode(text);
+        text = HtmlLineWhitespaceRegex().Replace(text, string.Empty);
+        return text.Replace("\r\n", string.Empty).Trim();
+
     }
 
-    #region RegexRemoveHtml
 
-    [GeneratedRegex(@"<script[^>]*?>[\s\S]*?</script>", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml1();
-
-
-    [GeneratedRegex(@"<(.[^>]*)>", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml2();
-
-
-    [GeneratedRegex(@"([\r\n])[\s]+", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml3();
+    /// <summary>
+    /// 匹配注释、脚本块和标签，保留正文中的比较符号
+    /// </summary>
+    [GeneratedRegex("""
+        <!-- .*? -->
+        | <script (?=[\s/>]) (?: [^>"'] | "[^"]*" | '[^']*' )* > .*? </script\s*>
+        | < (?: /?[a-zA-Z][\w:.-]* | !DOCTYPE ) (?=[\s/>]) (?: [^>"'] | "[^"]*" | '[^']*' )* >
+        """, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.Singleline)]
+    private static partial Regex HtmlMarkupRegex();
 
 
-    [GeneratedRegex(@"-->", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml4();
-
-
-    [GeneratedRegex(@"<!--.*", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml5();
-
-
-    [GeneratedRegex(@"&(quot|#34);", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml6();
-
-
-    [GeneratedRegex(@"&(amp|#38);", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml7();
-    [GeneratedRegex(@"&(lt|#60);", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml8();
-
-
-    [GeneratedRegex(@"&(gt|#62);", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml9();
-
-
-    [GeneratedRegex(@"&(nbsp|#160);", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml10();
-
-
-    [GeneratedRegex(@"&(iexcl|#161);", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml11();
-
-
-    [GeneratedRegex(@"&(cent|#162);", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml12();
-
-
-    [GeneratedRegex(@"&(pound|#163);", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml13();
-
-
-    [GeneratedRegex(@"&(copy|#169);", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml14();
-
-
-    [GeneratedRegex(@"&#(\d+);", RegexOptions.IgnoreCase, "zh-CN")]
-    private static partial Regex RegexRemoveHtml15();
-
-    #endregion
+    /// <summary>
+    /// 匹配换行及其后连续的空白字符
+    /// </summary>
+    [GeneratedRegex(@"[\r\n]\s+")]
+    private static partial Regex HtmlLineWhitespaceRegex();
 
 
     /// <summary>
@@ -218,23 +135,28 @@ public partial class StringHelper
 
 
     /// <summary>
-    /// 对文本进行指定长度截取并添加省略号
+    /// 按 Unicode 文本元素截取预览，超出长度时追加省略号
     /// </summary>
-    /// <param name="NeiRong"></param>
-    /// <param name="length"></param>
-    /// <returns></returns>
+    /// <param name="text">原始文本</param>
+    /// <param name="length">最多保留的文本元素数</param>
+    /// <returns>原文或带省略号的预览文本</returns>
     public static string SubstringText(string text, int length)
     {
-        if (text.Length > length)
-        {
-            text = text[..length];
-            text += "...";
-            return text;
-        }
-        else
+
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        if (text.Length <= length)
         {
             return text;
         }
+
+        int end = 0;
+        for (int count = 0; count < length && end < text.Length; count++)
+        {
+            end += StringInfo.GetNextTextElementLength(text.AsSpan(end));
+        }
+
+        return end == text.Length ? text : string.Concat(text.AsSpan(0, end), "...");
+
     }
 
 

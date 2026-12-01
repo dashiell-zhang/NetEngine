@@ -118,11 +118,13 @@ public sealed class QueueTaskManagement<TContext>(IDbContextFactory<TContext> fa
     /// <summary>
     /// 更新运行配置但不改变定义、模板和带参实例的身份
     /// </summary>
-    public async Task UpdateSettingAsync(long id, long actorUserId, string? parameter, int? semaphore, string? cron, bool isEnable, string? remark, CancellationToken cancellationToken = default)
+    public async Task UpdateSettingAsync(long id, long actorUserId, uint? rowVersion, string? parameter, int? semaphore, string? cron, bool isEnable, string? remark, CancellationToken cancellationToken = default)
     {
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var setting = await db.Set<TaskSetting>().SingleOrDefaultAsync(setting => setting.Id == id, cancellationToken) ?? throw new CustomException("无效的 taskSettingId");
+        setting.EnsureRowVersion(rowVersion);
+
         if (semaphore <= 0)
         {
             throw new CustomException("任务并发值必须大于零");

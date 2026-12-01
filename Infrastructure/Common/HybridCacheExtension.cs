@@ -14,6 +14,7 @@ namespace Common;
 /// <summary>
 /// 提供HybridCache常用缓存扩展能力
 /// </summary>
+/// <remarks>表达式中的方法若接收当前请求的取消令牌，共享查询执行时会收到 HybridCache 提供的令牌，每个请求可独立取消等待</remarks>
 public static class HybridCacheExtension
 {
 
@@ -90,7 +91,7 @@ public static class HybridCacheExtension
         return cache.GetOrCreateAsync(prepared.Key, token =>
         {
             token.ThrowIfCancellationRequested();
-            return new ValueTask<T>((T)InvokePrepared(prepared)!);
+            return new ValueTask<T>((T)InvokePrepared(prepared, cancellationToken, token)!);
         }, GetHybridCacheEntryOptions(ttl), cancellationToken: cancellationToken);
     }
 
@@ -110,7 +111,7 @@ public static class HybridCacheExtension
     {
         var prepared = PrepareMethodCall(factory, keyPrefix);
 
-        return cache.GetOrCreateAsync(prepared.Key, async token => await ((Task<T>)InvokePrepared(prepared)!).WaitAsync(token), GetHybridCacheEntryOptions(ttl), cancellationToken: cancellationToken);
+        return cache.GetOrCreateAsync(prepared.Key, async token => await ((Task<T>)InvokePrepared(prepared, cancellationToken, token)!).WaitAsync(token), GetHybridCacheEntryOptions(ttl), cancellationToken: cancellationToken);
     }
 
 
@@ -129,7 +130,7 @@ public static class HybridCacheExtension
     {
         var prepared = PrepareMethodCall(factory, keyPrefix);
 
-        return cache.GetOrCreateAsync(prepared.Key, async token => await ((ValueTask<T>)InvokePrepared(prepared)!).AsTask().WaitAsync(token), GetHybridCacheEntryOptions(ttl), cancellationToken: cancellationToken);
+        return cache.GetOrCreateAsync(prepared.Key, async token => await ((ValueTask<T>)InvokePrepared(prepared, cancellationToken, token)!).AsTask().WaitAsync(token), GetHybridCacheEntryOptions(ttl), cancellationToken: cancellationToken);
     }
 
 
@@ -182,7 +183,7 @@ public static class HybridCacheExtension
 
 
     /// <summary>
-    /// 生成包含方法身份和参数值的缓存键
+    /// 按方法签名和业务参数值生成缓存键，取消令牌仅保留参数类型
     /// </summary>
     /// <param name="method">方法信息</param>
     /// <param name="target">方法目标实例</param>
@@ -227,7 +228,13 @@ public static class HybridCacheExtension
                 sb.Append(',');
             }
 
-            sb.Append(parameters[index].ParameterType.FullName);
+            var parameterType = parameters[index].ParameterType;
+            sb.Append(parameterType.FullName);
+            if (parameterType == typeof(CancellationToken))
+            {
+                continue;
+            }
+
             sb.Append('=');
             sb.Append(arguments[index] == null ? "null" : JsonHelper.ObjectCloneJson(arguments[index]!));
         }
@@ -253,18 +260,36 @@ public static class HybridCacheExtension
     /// 调用已求值的方法和参数
     /// </summary>
     /// <param name="prepared">已准备的方法调用</param>
+    /// <param name="requestToken">当前请求等待缓存结果的取消令牌</param>
+    /// <param name="sharedToken">共享查询的取消令牌</param>
     /// <returns>方法返回值</returns>
-    private static object? InvokePrepared((MethodInfo Method, object? Target, object?[] Arguments, string Key) prepared)
+    private static object? InvokePrepared((MethodInfo Method, object? Target, object?[] Arguments, string Key) prepared, CancellationToken requestToken, CancellationToken sharedToken)
     {
+
+        object?[]? sharedArguments = null;
+        if (requestToken.CanBeCanceled && requestToken != sharedToken)
+        {
+            var parameters = prepared.Method.GetParameters();
+            for (int index = 0; index < parameters.Length; index++)
+            {
+                if (parameters[index].ParameterType == typeof(CancellationToken) && prepared.Arguments[index] is CancellationToken token && token == requestToken)
+                {
+                    sharedArguments ??= (object?[])prepared.Arguments.Clone();
+                    sharedArguments[index] = sharedToken;
+                }
+            }
+        }
+
         try
         {
-            return prepared.Method.Invoke(prepared.Target, prepared.Arguments);
+            return prepared.Method.Invoke(prepared.Target, sharedArguments ?? prepared.Arguments);
         }
         catch (TargetInvocationException ex) when (ex.InnerException != null)
         {
             ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
             throw;
         }
+
     }
 
 

@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Runtime.CompilerServices;
 
 namespace TaskService.Core.QueueTask;
 public class QueueTaskBuilder
@@ -13,7 +12,7 @@ public class QueueTaskBuilder
 
 
     /// <summary>
-    /// 注册任务类自身声明的公开队列任务方法
+    /// 注册任务类自身声明的公开队列任务方法，校验任务名称、方法签名和并发数
     /// </summary>
     public static void Builder(Type cls)
     {
@@ -25,29 +24,20 @@ public class QueueTaskBuilder
         foreach (var method in taskList)
         {
 
-            bool isAsyncVoid = method.ReturnType == typeof(void) && method.GetCustomAttribute<AsyncStateMachineAttribute>() != null;
-
-            if (isAsyncVoid)
+            var arguments = method.CustomAttributes.First(t => t.AttributeType == typeof(QueueTaskAttribute)).NamedArguments;
+            var name = arguments.FirstOrDefault(t => t.MemberName == nameof(QueueTaskAttribute.Name)).TypedValue.Value as string;
+            if (string.IsNullOrWhiteSpace(name))
             {
-                throw new Exception($"{method.Name}返回类型暂不支持 async void 的返回类型方法，请调整为 async Task 或 async Task<>");
+                throw new InvalidOperationException($"队列任务方法 {TaskWorkerSelection.FormatMethod(method)} 必须指定非空且非纯空白的 Name");
             }
 
+            TaskWorkerSelection.ValidateMethodSignature(method, "队列任务", name);
 
-            string name = method.CustomAttributes.Where(t => t.AttributeType == typeof(QueueTaskAttribute)).First().NamedArguments.Where(t => t.MemberName == "Name" && t.TypedValue.Value != null).Select(t => t.TypedValue.Value!.ToString()).First()!;
-
-            int semaphore = 1;
-
-            var semaphoreStr = method.CustomAttributes.Where(t => t.AttributeType == typeof(QueueTaskAttribute)).First().NamedArguments.Where(t => t.MemberName == "Semaphore" && t.TypedValue.Value != null).Select(t => t.TypedValue.Value!.ToString()).FirstOrDefault();
-
-            if (semaphoreStr != null)
-            {
-                semaphore = int.Parse(semaphoreStr);
-            }
+            int semaphore = (int?)arguments.FirstOrDefault(t => t.MemberName == nameof(QueueTaskAttribute.Semaphore)).TypedValue.Value ?? 1;
 
             if (semaphore <= 0)
             {
-                var parameters = string.Join(", ", method.GetParameters().Select(parameter => parameter.ParameterType.ToString()));
-                throw new InvalidOperationException($"队列任务 {name} 的方法 {cls.FullName}.{method.Name}({parameters}) 配置了 Semaphore = {semaphore}，并发数必须大于 0");
+                throw new InvalidOperationException($"队列任务 {name} 的方法 {TaskWorkerSelection.FormatMethod(method)} 配置了 Semaphore = {semaphore}，并发数必须大于 0");
             }
 
             queueMethodList.Add(name, new()

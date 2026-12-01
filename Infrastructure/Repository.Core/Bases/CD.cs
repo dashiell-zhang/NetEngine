@@ -39,4 +39,17 @@ public class CD
     public uint RowVersion { get; set; }
 
 
+    /// <summary>
+    /// 校验编辑时读取的版本与当前记录一致
+    /// </summary>
+    public void EnsureRowVersion(uint? expectedVersion)
+    {
+
+        if (expectedVersion != RowVersion)
+        {
+            throw new DbUpdateConcurrencyException("记录版本已变化，请刷新后重新编辑");
+        }
+
+    }
+
 }

@@ -29,45 +29,38 @@ public class LocalFileLogger(string categoryName, LocalFileLogWriter logWriter, 
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
 
-        if (IsEnabled(logLevel))
+        if (!IsEnabled(logLevel))
+            return;
+
+        var logContent = formatter(state, exception);
+        if (logContent == null)
+            return;
+
+        var scopeText = CaptureScopes();
+
+        if (!string.IsNullOrEmpty(scopeText))
         {
-
-            if (state != null)
-            {
-                var logContent = state.ToString();
-
-                if (logContent != null)
-                {
-                    var scopeText = CaptureScopes();
-
-                    if (!string.IsNullOrEmpty(scopeText))
-                    {
-                        logContent = scopeText + " " + logContent;
-                    }
-
-                    if (exception != null)
-                    {
-                        var logMsg = new
-                        {
-                            message = logContent,
-                            error = new
-                            {
-                                exception?.Source,
-                                exception?.Message,
-                                exception?.StackTrace
-                            }
-                        };
-
-                        logContent = JsonHelper.ObjectToJson(logMsg);
-                    }
-
-
-                    logWriter.Enqueue(categoryName, logContent, logLevel);
-
-                }
-            }
-
+            logContent = scopeText + " " + logContent;
         }
+
+        if (exception != null)
+        {
+            var logMsg = new
+            {
+                message = logContent,
+                error = new
+                {
+                    exception?.Source,
+                    exception?.Message,
+                    exception?.StackTrace
+                }
+            };
+
+            logContent = JsonHelper.ObjectToJson(logMsg);
+        }
+
+
+        logWriter.Enqueue(categoryName, logContent, logLevel);
 
     }
 

@@ -9,6 +9,12 @@ public class TaskSettingDto
 {
 
     /// <summary>
+    /// 读取记录时的行版本
+    /// </summary>
+    public uint RowVersion { get; set; }
+
+
+    /// <summary>
     /// 标识ID
     /// </summary>
     public long Id { get; set; }

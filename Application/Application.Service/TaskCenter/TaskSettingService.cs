@@ -30,6 +30,7 @@ public class TaskSettingService(QueueTaskManagement<DatabaseContext> management,
             List = result.Items.Select(t => new TaskSettingDto
             {
                 Id = t.Id,
+                RowVersion = t.RowVersion,
                 Name = t.Name,
                 Category = t.Category,
                 Parameter = t.Parameter,
@@ -51,7 +52,7 @@ public class TaskSettingService(QueueTaskManagement<DatabaseContext> management,
     public async Task<bool> UpdateTaskSettingAsync(long actorUserId, long taskSettingId, EditTaskSettingDto updateTaskSetting)
     {
 
-        await management.UpdateSettingAsync(taskSettingId, actorUserId, updateTaskSetting.Parameter, updateTaskSetting.Semaphore, updateTaskSetting.Cron, updateTaskSetting.IsEnable, updateTaskSetting.Remark);
+        await management.UpdateSettingAsync(taskSettingId, actorUserId, updateTaskSetting.RowVersion, updateTaskSetting.Parameter, updateTaskSetting.Semaphore, updateTaskSetting.Cron, updateTaskSetting.IsEnable, updateTaskSetting.Remark);
         await NotifySettingChangedAsync(taskSettingId);
         return true;
 

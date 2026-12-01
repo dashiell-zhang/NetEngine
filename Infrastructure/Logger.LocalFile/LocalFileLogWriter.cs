@@ -25,6 +25,8 @@ public sealed class LocalFileLogWriter : BackgroundService
     private readonly int batchSize;
     private readonly TimeSpan flushInterval;
     private readonly CancellationTokenSource abort = new();
+    // 停机时只唤醒一次退避等待，重试仍失败时继续按原间隔等待
+    private readonly SemaphoreSlim retryWakeup = new(0, 1);
     // 仅由后台消费者使用，跨批次复用常规大小的 UTF-8 缓冲
     private ArrayBufferWriter<byte> utf8Buffer = new(4096);
     private long bufferedBytes;
@@ -195,7 +197,7 @@ public sealed class LocalFileLogWriter : BackgroundService
                 catch (Exception exception)
                 {
                     LogDiagnostics.ReportFailure("write", exception);
-                    await Task.Delay(TimeSpan.FromSeconds(retrySeconds), token);
+                    await retryWakeup.WaitAsync(TimeSpan.FromSeconds(retrySeconds), token);
                     retrySeconds = Math.Min(retrySeconds * 2, 30);
                 }
             }
@@ -440,7 +442,10 @@ public sealed class LocalFileLogWriter : BackgroundService
     private void Complete()
     {
 
-        Interlocked.Exchange(ref accepting, 0);
+        if (Interlocked.Exchange(ref accepting, 0) == 1)
+        {
+            retryWakeup.Release();
+        }
         channel.Writer.TryComplete();
         importantChannel.Writer.TryComplete();
 
@@ -453,8 +458,8 @@ public sealed class LocalFileLogWriter : BackgroundService
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
 
-        Complete();
         using var registration = cancellationToken.Register(() => abort.Cancel());
+        Complete();
         try
         {
             if (ExecuteTask != null)

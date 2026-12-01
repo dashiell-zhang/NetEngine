@@ -369,7 +369,7 @@ foreach (var question in questions)
 
 - Chat 兼容协议通常使用 `temperature`、`max_tokens` 等字段
 - Chat Completions 应用可在 `ExtraBodyJson` 中配置 `{"stream_options":{"include_usage":true}}` 获取流式 Token 用量。`stream_options` 仅随流式请求发送
-- Responses 协议可能使用 `temperature`、`max_output_tokens` 等字段
+- Responses 协议可使用 `temperature`、`max_output_tokens` 等字段。非流式调用请省略 `background` 或设为 `false`。若供应商返回 `queued` 或 `in_progress`，调用会抛出包含该状态的 `InvalidOperationException`
 - Anthropic 使用 `max_tokens`；未提供时当前客户端默认使用 `4096`
 
 基础字段由客户端生成，不能通过 ExtraBody 覆盖：
@@ -413,6 +413,7 @@ foreach (var question in questions)
 - 关联模型未启用、已删除或配置缺失
 - Endpoint、ApiKey、ModelId 无效
 - 供应商返回非成功 HTTP 状态、无效 JSON 或异常流事件
+- Chat 兼容协议的普通响应或流式分片包含非空 `error` 时抛出 `InvalidOperationException`，异常消息包含供应商提供的错误说明和错误码
 - Responses 协议报告 `failed` 或 `incomplete` 时，普通调用和流式调用都会抛出 `InvalidOperationException`。`failed` 异常包含平台提供的错误消息和错误码，`incomplete` 异常包含平台提供的未完成原因
 - HTTP 请求阶段超时，或调用方的取消令牌触发；流式响应体的总读取时限需要调用方单独设置
 

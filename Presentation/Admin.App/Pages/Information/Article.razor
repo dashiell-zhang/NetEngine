@@ -86,7 +86,7 @@
 @{
     RenderFragment editFooter = @<Template>
         <div class="article-editor__footer-actions">
-            <Button Class="article-page__action-button article-page__action-button--primary admin-page-button admin-page-button--primary" OnClick="SaveArticleAsync" Type="@ButtonType.Primary" Loading="@saveLoading">保存文章</Button>
+            <Button Class="article-page__action-button article-page__action-button--primary admin-page-button admin-page-button--primary" OnClick="SaveArticleAsync" Type="@ButtonType.Primary" Loading="@saveLoading" Disabled="@IsUploadingCovers">@(IsUploadingCovers ? "封面上传中" : "保存文章")</Button>
             <Button Class="article-page__action-button article-page__action-button--default admin-page-button admin-page-button--default" OnClick="CloseArticleEditorAsync" @key="@("back")">取消</Button>
         </div>
     </Template>;
@@ -154,7 +154,7 @@
                     </FormItem>
 
                     <FormItem Class="article-editor__field-item article-editor__upload-item">
-                        <InputFile id="fileInput" OnChange="@UploadImgageAsync" hidden multiple accept=".png,.jpg" />
+                        <InputFile id="fileInput" OnChange="@UploadCoversAsync" disabled="@(IsUploadingCovers || saveLoading)" hidden multiple accept=".png,.jpg" />
                         <Upload Name="files">
                             <label class="ant-btn article-editor__upload-trigger" for="fileInput">
                                 <Icon Type="upload" />
@@ -183,37 +183,67 @@
     /// 上传文章封面图片
     /// </summary>
     /// <param name="e">文件选择事件参数</param>
-    async Task UploadImgageAsync(InputFileChangeEventArgs e)
+    async Task UploadCoversAsync(InputFileChangeEventArgs e)
     {
 
-        foreach (var file in e.GetMultipleFiles())
+        if (IsUploadingCovers || saveLoading)
+            return;
+
+        const int maxFilesPerBatch = 10;
+        if (e.FileCount > maxFilesPerBatch)
         {
-            try
-            {
-                var uploadResult = await imageUploadService.UploadImageAsync(file, new ImageUploadRequest
-                {
-                    Business = "Article",
-                    Key = uploadKey,
-                    Sign = "cover",
-                    IsPublicRead = true
-                });
-                string fileUrl = await JS.InvokeAsync<string>("CreateObjectUrl", uploadResult.FileBytes, uploadResult.ContentType);
+            Message.Error($"每次最多上传 {maxFilesPerBatch} 张封面图，请分批选择");
+            return;
+        }
 
-                fileList.Add(new UploadFileItem()
-                {
-                    Id = uploadResult.FileId,
-                    FileName = uploadResult.FileName,
-                    Url = fileUrl,
-                    State = UploadState.Success
-                });
-            }
-            catch (Exception ex)
+        var draft = editArticle;
+        var batchKey = uploadKey;
+        uploadingCoverDraft = draft;
+        try
+        {
+            foreach (var file in e.GetMultipleFiles(maxFilesPerBatch))
             {
-                Message.Error(file.Name + " 上传失败 " + ex.Message);
-            }
+                if (!isShowEditArticle || editArticle != draft)
+                    break;
 
-            // 每张图片上传完成后立即更新预览列表
-            await InvokeAsync(StateHasChanged);
+                try
+                {
+                    var uploadResult = await imageUploadService.UploadImageAsync(file, new ImageUploadRequest
+                    {
+                        Business = "Article",
+                        Key = batchKey,
+                        Sign = "cover",
+                        IsPublicRead = true
+                    });
+                    string fileUrl = await JS.InvokeAsync<string>("CreateObjectUrl", uploadResult.FileBytes, uploadResult.ContentType);
+                    if (!isShowEditArticle || editArticle != draft)
+                    {
+                        await JS.InvokeVoidAsync("RevokeObjectUrl", fileUrl);
+                        break;
+                    }
+
+                    fileList.Add(new UploadFileItem()
+                    {
+                        Id = uploadResult.FileId,
+                        FileName = uploadResult.FileName,
+                        Url = fileUrl,
+                        State = UploadState.Success
+                    });
+                }
+                catch (Exception ex)
+                {
+                    if (isShowEditArticle && editArticle == draft)
+                        Message.Error(file.Name + " 上传失败 " + ex.Message);
+                }
+
+                // 每张图片上传完成后立即更新预览列表
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        finally
+        {
+            if (uploadingCoverDraft == draft)
+                uploadingCoverDraft = null;
         }
 
     }
@@ -225,6 +255,13 @@
     string? previewImgUrl;
     long uploadKey;
     bool saveLoading = false;
+    EditArticleDto? uploadingCoverDraft;
+
+    /// <summary>
+    /// 当前文章草稿是否正在上传封面
+    /// </summary>
+    bool IsUploadingCovers => uploadingCoverDraft == editArticle;
+
     List<UploadFileItem> fileList = new();
 
     List<TreeSelectDto>? selectCategoryList;
@@ -371,6 +408,7 @@
 
         if (article != null)
         {
+            editArticle.RowVersion = article.RowVersion;
             editArticle.CategoryId = article.CategoryId.ToString();
 
             editArticle.Title = article.Title;
@@ -432,53 +470,50 @@
     async Task SaveArticleAsync()
     {
 
+        if (IsUploadingCovers || saveLoading)
+            return;
+
+        saveLoading = true;
         try
         {
             editArticle.Content = await JS.InvokeAsync<string>("GetUeditorContent", "Content");
             var contentFileIdList = await JS.InvokeAsync<List<string>>("GetUeditorFileIds", "Content");
             editArticle.ContentFileIdList = contentFileIdList.Select(t => long.TryParse(t, out var fileId) ? fileId : default).Where(t => t > 0).Distinct().ToList();
+            if (!_editArticleForm!.Validate())
+                return;
+
+            var isNew = editingArticle is null;
+            var url = editingArticle is null
+                ? $"Article/CreateArticle?uploadKey={uploadKey}"
+                : $"Article/UpdateArticle?articleId={editingArticle.Id}&uploadKey={uploadKey}";
+            using var httpResponse = await Http.PostAsJsonAsync(url, editArticle, JsonHelper.SerializeOpts);
+
+            if (httpResponse.IsSuccessStatusCode)
+            {
+                Message.Success(isNew ? "添加成功" : "编辑成功");
+                await CloseArticleEditorAsync();
+                await GetArticleListAsync();
+            }
+            else if (httpResponse.StatusCode == System.Net.HttpStatusCode.BadRequest)
+            {
+                await GetCategorySelectListAsync();
+            }
+            else
+            {
+                Message.Error(isNew ? "添加失败" : "编辑失败");
+            }
         }
         catch (JSException)
         {
             Message.Error("读取文章内容失败，请稍后重试");
-            return;
         }
-
-        if (_editArticleForm!.Validate())
+        catch (HttpRequestException)
         {
-
-            saveLoading = true;
-            try
-            {
-                var isNew = editingArticle is null;
-                var url = editingArticle is null
-                    ? $"Article/CreateArticle?uploadKey={uploadKey}"
-                    : $"Article/UpdateArticle?articleId={editingArticle.Id}&uploadKey={uploadKey}";
-                using var httpResponse = await Http.PostAsJsonAsync(url, editArticle, JsonHelper.SerializeOpts);
-
-                if (httpResponse.IsSuccessStatusCode)
-                {
-                    Message.Success(isNew ? "添加成功" : "编辑成功");
-                    await CloseArticleEditorAsync();
-                    await GetArticleListAsync();
-                }
-                else if (httpResponse.StatusCode == System.Net.HttpStatusCode.BadRequest)
-                {
-                    await GetCategorySelectListAsync();
-                }
-                else
-                {
-                    Message.Error(isNew ? "添加失败" : "编辑失败");
-                }
-            }
-            catch (HttpRequestException)
-            {
-                Message.Error("请求失败，请稍后重试");
-            }
-            finally
-            {
-                saveLoading = false;
-            }
+            Message.Error("请求失败，请稍后重试");
+        }
+        finally
+        {
+            saveLoading = false;
         }
 
     }

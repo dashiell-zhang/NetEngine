@@ -57,9 +57,10 @@ internal class ScheduleTaskBackgroundService(IServiceProvider serviceProvider, I
                             {
                                 var nowTime = DateTimeOffset.UtcNow;
 
-                                item.LastTime ??= nowTime;
-
-                                var nextTime = CronHelper.GetNextOccurrence(item.Cron, item.LastTime.Value);
+                                if (item.GetNextOccurrence(nowTime) is not { } nextTime)
+                                {
+                                    continue;
+                                }
 
                                 var lateBy = nowTime - nextTime;
 

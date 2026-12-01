@@ -9,6 +9,12 @@ public class EditLlmAppDto
 {
 
     /// <summary>
+    /// 打开表单时的行版本，更新时必传
+    /// </summary>
+    public uint? RowVersion { get; set; }
+
+
+    /// <summary>
     /// 应用标记
     /// </summary>
     [Required(ErrorMessage = "Code 不可以空")]

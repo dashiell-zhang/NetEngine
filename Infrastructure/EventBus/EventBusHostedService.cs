@@ -28,6 +28,9 @@ internal sealed class EventBusHostedService(EventListenerRegistry registry, ISer
     /// </summary>
     private readonly CancellationTokenSource stopping = new();
 
+    // 保留首次取消的任务，重复请求停机时仍能等待所有回调
+    private Task? cancellationCallbacks;
+
     /// <summary>
     /// 当前实例已经读取并安排派发的后端位置
     /// </summary>
@@ -108,27 +111,26 @@ internal sealed class EventBusHostedService(EventListenerRegistry registry, ISer
 
 
     /// <summary>
-    /// 在其他托管服务停止前通知监听函数退出
+    /// 在其他托管服务停止前发出取消通知，由停止阶段等待回调完成
     /// </summary>
     public Task StoppingAsync(CancellationToken cancellationToken)
     {
 
-        stopping.Cancel();
+        _ = RequestCancellationAsync();
         return Task.CompletedTask;
 
     }
 
 
     /// <summary>
-    /// 取消并等待本实例的后台任务
+    /// 在宿主停机期限内等待取消回调及本实例的后台任务
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
 
-        await stopping.CancelAsync();
         try
         {
-            await execution.WaitAsync(cancellationToken);
+            await Task.WhenAll(RequestCancellationAsync(), execution).WaitAsync(cancellationToken);
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -144,7 +146,7 @@ internal sealed class EventBusHostedService(EventListenerRegistry registry, ISer
 
 
     /// <summary>
-    /// 取消后台执行并释放当前实例的停止令牌
+    /// 请求后台退出，等取消回调结束后释放停止令牌
     /// </summary>
     public void Dispose()
     {
@@ -154,13 +156,24 @@ internal sealed class EventBusHostedService(EventListenerRegistry registry, ISer
             return;
         }
 
-        try
+        _ = RequestCancellationAsync().ContinueWith(completed =>
         {
-            stopping.Cancel();
-        }
-        finally
-        {
+            _ = completed.Exception;
             stopping.Dispose();
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+    }
+
+
+    /// <summary>
+    /// 只发出一次取消通知，各停机入口共享同一批回调的完成状态
+    /// </summary>
+    private Task RequestCancellationAsync()
+    {
+
+        lock (stopping)
+        {
+            return cancellationCallbacks ??= stopping.CancelAsync();
         }
 
     }
@@ -183,7 +196,7 @@ internal sealed class EventBusHostedService(EventListenerRegistry registry, ISer
         {
             logger.LogCritical(ex, "事件广播后台循环意外退出，将停止宿主 Scope={Scope} Operation={Operation}", settings.Scope, operation);
             applicationLifetime.StopApplication();
-            await stopping.CancelAsync();
+            await RequestCancellationAsync();
             throw;
         }
 

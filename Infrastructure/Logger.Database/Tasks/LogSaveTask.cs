@@ -279,6 +279,12 @@ internal class LogSaveTask(IDbContextFactory<LogDatabaseContext> contextFactory,
                 return;
             }
 
+            // PostgreSQL 文本列无法存储空字符，保留其可见表示
+            log.Content = log.Content.Replace("\0", @"\0");
+            log.Category = log.Category.Replace("\0", @"\0");
+            log.Level = log.Level.Replace("\0", @"\0");
+            log.Project = log.Project.Replace("\0", @"\0");
+            log.MachineName = log.MachineName.Replace("\0", @"\0");
             logs.Add(log);
         }
         catch (Exception exception) when (exception is JsonException or FormatException or OverflowException or ArgumentException)

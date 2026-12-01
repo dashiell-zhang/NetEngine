@@ -68,7 +68,7 @@ Client.WebAPI 引用 `Application.Service.Payment`，通过 `IPayService` 提供
 
 协议细节可参考[微信支付通知](https://pay.wechatpay.cn/doc/v3/merchant/4012791902)及[支付宝异步通知](https://developer.alibaba.com/docs/doc.htm?articleId=106448&docType=1&treeId=193)
 
-支付平台通知地址为 `/Pay/WeiXinPayNotify/{mchid}` 和 `/Pay/AliPayNotify`
+支付平台通知路径为 `/Pay/WeiXinPayNotify/{mchid}` 和 `/Pay/AliPayNotify`。如果宿主通过 `Request.PathBase` 提供应用前缀，生成的通知地址会包含该前缀，例如 `/api/Pay/AliPayNotify`
 
 ## 配置文件
 
@@ -177,8 +177,11 @@ Application Service 不读取 HTTP 请求上下文。需要后台任务代表用
 ## Swagger 与异常处理
 
 - Development 环境启用 Swagger 和 Swagger UI，默认入口为 `/swagger`
+- Swagger 按泛型类型和实际类型参数分别命名组件，例如用户分页和角色分页各自对应独立的响应模型
 - 非 Development 环境启用响应压缩和统一异常处理中间件
+- 保存时直接抛出 EF Core 的 `DbUpdateConcurrencyException` 并进入统一异常处理中间件时，接口返回 HTTP 400 和提示“数据已发生变化，请刷新后重试”
 - MVC 始终注册全局 `ExceptionFilter`，用于处理进入 MVC 过滤器管线后的异常
+- 请求模型中的普通枚举须使用已声明的值。`[Flags]` 枚举还可组合已声明的标志位，若要接受零值，需显式声明零值成员
 - 请求模型验证失败时，返回包含 `errMsg` 的 `400 Bad Request`
 
 WebAPI 启动后，Debug 构建会在控制台输出 Swagger 地址

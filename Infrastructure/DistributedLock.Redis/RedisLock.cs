@@ -38,9 +38,11 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
 
 
     /// <summary>
-    /// Redis 连接复用实例
+    /// 保护共享建连任务与释放状态
     /// </summary>
-    private readonly Lazy<Task<ConnectionMultiplexer>> connectionMultiplexer;
+    private readonly object connectionLock = new();
+
+    private Task<ConnectionMultiplexer>? connectionTask;
 
 
     /// <summary>
@@ -54,7 +56,7 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
     /// </summary>
     private readonly ILogger<RedisLock> logger;
 
-    private int disposed;
+    private bool disposed;
 
 
     /// <summary>
@@ -69,8 +71,6 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(config.InstanceName);
         redisSetting = new RedisSetting { Configuration = config.Configuration, InstanceName = config.InstanceName };
         this.logger = logger ?? NullLogger<RedisLock>.Instance;
-
-        connectionMultiplexer = new(async () => await ConnectionMultiplexer.ConnectAsync(redisSetting.Configuration));
 
     }
 
@@ -215,15 +215,24 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
     private async Task<ConnectionMultiplexer> WaitForConnectionAsync(CancellationToken cancellationToken)
     {
 
-        var connectionTask = connectionMultiplexer.Value;
+        Task<ConnectionMultiplexer> attempt;
+        lock (connectionLock)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (connectionTask is null || connectionTask.IsFaulted || connectionTask.IsCanceled)
+            {
+                connectionTask = ConnectionMultiplexer.ConnectAsync(redisSetting.Configuration);
+            }
+            attempt = connectionTask;
+        }
 
         try
         {
-            return await connectionTask.WaitAsync(cancellationToken);
+            return await attempt.WaitAsync(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _ = ObserveCompletionAsync(connectionTask);
+            _ = ObserveCompletionAsync(attempt);
             throw;
         }
 
@@ -371,20 +380,26 @@ public class RedisLock : IDistributedLock, IAsyncDisposable, IDisposable
     public async ValueTask DisposeAsync()
     {
 
-        if (Interlocked.Exchange(ref disposed, 1) == 0 && connectionMultiplexer.IsValueCreated)
+        Task<ConnectionMultiplexer>? attempt;
+        lock (connectionLock)
         {
-            ConnectionMultiplexer connection;
-            try
-            {
-                connection = await connectionMultiplexer.Value.ConfigureAwait(false);
-            }
-            catch
-            {
-                // 连接建立失败时不存在需要释放的实例
-                return;
-            }
-            await connection.DisposeAsync().ConfigureAwait(false);
+            if (disposed) return;
+            disposed = true;
+            attempt = connectionTask;
         }
+
+        if (attempt is null) return;
+        ConnectionMultiplexer connection;
+        try
+        {
+            connection = await attempt.ConfigureAwait(false);
+        }
+        catch
+        {
+            // 连接建立失败时不存在需要释放的实例
+            return;
+        }
+        await connection.DisposeAsync().ConfigureAwait(false);
 
     }
 

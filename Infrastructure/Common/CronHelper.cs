@@ -41,7 +41,7 @@ public partial class CronHelper
     /// <returns>下一次触发时间，没有后续触发点时返回 null</returns>
     public static DateTimeOffset? GetNextOccurrence(string cronExpression, DateTimeOffset afterTimeUtc)
     {
-        return new CronExpression(cronExpression).GetTimeAfter(afterTimeUtc);
+        return new CronExpression(cronExpression).GetTimeAfter(afterTimeUtc, TimeZoneInfo.Local);
     }
 
 
@@ -73,7 +73,7 @@ public partial class CronHelper
 
         for (int i = 0; i < count; i++)
         {
-            if (cron.GetTimeAfter(afterTimeUtc) is not { } nextTime)
+            if (cron.GetTimeAfter(afterTimeUtc, TimeZoneInfo.Local) is not { } nextTime)
             {
                 break;
             }
@@ -146,10 +146,6 @@ public partial class CronHelper
         private static readonly Regex regex = MyRegex();
 
 
-        private static readonly TimeZoneInfo timeZoneInfo = TimeZoneInfo.Local;
-
-
-
         /// <summary>
         /// 类型初始化时一次性建立名称映射，避免并发校验读取未完成的字典
         /// </summary>
@@ -213,6 +209,10 @@ public partial class CronHelper
                 {
                     string expr = fields[exprOn];
 
+                    if (exprOn == DayOfMonth && expr.Contains('W') && expr.Contains(','))
+                    {
+                        throw new FormatException($"Cron 表达式“{expression}”的日字段含 W 时不能使用逗号列表");
+                    }
                     if (exprOn == DayOfMonth && expr.Contains('L') && expr.Length > 1 && expr.Contains(','))
                     {
                         throw new FormatException("不支持在月份的其他日期指定“L”和“LW”");
@@ -220,6 +220,10 @@ public partial class CronHelper
                     if (exprOn == DayOfWeek && expr.Contains('L') && expr.Length > 1 && expr.Contains(','))
                     {
                         throw new FormatException("不支持在一周的其他日期指定“L”");
+                    }
+                    if (exprOn == DayOfWeek && expr.Contains('#') && expr.Contains(','))
+                    {
+                        throw new FormatException($"Cron 表达式“{expression}”的星期字段含 # 时只能指定一个星期，不能使用逗号列表");
                     }
                     if (exprOn == DayOfWeek && expr.Contains('#') && expr.IndexOf('#', expr.IndexOf('#') + 1) != -1)
                     {
@@ -237,6 +241,10 @@ public partial class CronHelper
                             throw new FormatException($"Cron 字段“{v}”中 / 后的步长必须是正整数");
                         }
                         StoreExpressionVals(0, v, exprOn, step);
+                        if (exprOn == DayOfWeek && vTok.Length > 1 && everyNthWeek > 1)
+                        {
+                            throw new FormatException($"Cron 表达式“{expression}”的星期项“{v}”指定了跨周间隔，不能使用逗号列表");
+                        }
                     }
                 }
 
@@ -278,7 +286,7 @@ public partial class CronHelper
 
 
         /// <summary>
-        /// 解析字段中的单个规则，按字段范围校验数字并展开通配符
+        /// 解析字段中的单个规则，按字段范围校验取值并展开范围、步长和通配符
         /// </summary>
         /// <param name="pos">The position.</param>
         /// <param name="s">The string to traverse.</param>
@@ -308,6 +316,10 @@ public partial class CronHelper
                     if (s.Length > i + 3)
                     {
                         c = s[i + 3];
+                        if (c == '/')
+                        {
+                            return CheckNext(i + 3, s, sval, type, rangeStep);
+                        }
                         if (c == '-')
                         {
                             i += 4;
@@ -864,20 +876,25 @@ public partial class CronHelper
 
 
         /// <summary>
-        /// 在给定时间之后获取下一个触发时间
+        /// 按指定时区的本地日历查找给定时刻之后的下一次触发时间
         /// </summary>
         /// <param name="afterTimeUtc">开始搜索的 UTC 时间</param>
+        /// <param name="timeZoneInfo">调度使用的时区</param>
         /// <returns></returns>
-        public DateTimeOffset? GetTimeAfter(DateTimeOffset afterTimeUtc)
+        public DateTimeOffset? GetTimeAfter(DateTimeOffset afterTimeUtc, TimeZoneInfo timeZoneInfo)
         {
 
             // Cron 精确到秒，从严格晚于输入时间的第一个整秒开始搜索
             var firstCandidate = CreateDateTimeWithoutMillis(afterTimeUtc).AddSeconds(1);
             DateTimeOffset d = TimeZoneInfo.ConvertTime(firstCandidate, timeZoneInfo);
+            if (timeZoneInfo.IsAmbiguousTime(d.DateTime) && d.Offset != timeZoneInfo.GetAmbiguousTimeOffsets(d.DateTime).Min())
+            {
+                // 回拨前第一次经过重复时段时，整段本地时间的第二次出现都还在未来
+                d = FindOutsideTransition(d, -1, timeZoneInfo.IsAmbiguousTime).AddSeconds(1);
+            }
+            var firstLocalTime = d.DateTime;
 
-            bool gotOne = false;
-            //循环直到我们计算出下一次，或者我们已经过了 endTime
-            while (!gotOne)
+            while (true)
             {
                 SortedSet<int> st;
                 int t;
@@ -1010,7 +1027,7 @@ public partial class CronHelper
                             }
 
                             DateTimeOffset nTime = new(tcal.Year, mon, day, hr, min, sec, d.Millisecond, d.Offset);
-                            if (nTime < firstCandidate)
+                            if (nTime.DateTime < firstLocalTime)
                             {
                                 day = 1;
                                 mon++;
@@ -1311,15 +1328,40 @@ public partial class CronHelper
                     d = new(year, 1, 1, 0, 0, 0, d.Offset);
                     continue;
                 }
-                d = new(year, d.Month, d.Day, d.Hour, d.Minute, d.Second, d.Offset);
+                var localTime = d.DateTime;
+                if (timeZoneInfo.IsInvalidTime(localTime))
+                {
+                    // 跳到拨快后第一个存在的本地时间，再重新匹配所有 Cron 字段
+                    d = FindOutsideTransition(d, 1, timeZoneInfo.IsInvalidTime);
+                    firstLocalTime = d.DateTime;
+                    continue;
+                }
 
-                //为此日期应用适当的偏移量
-                d = new(d.DateTime, timeZoneInfo.BaseUtcOffset);
-
-                gotOne = true;
+                var offset = timeZoneInfo.IsAmbiguousTime(localTime)
+                    ? timeZoneInfo.GetAmbiguousTimeOffsets(localTime).Min()
+                    : timeZoneInfo.GetUtcOffset(localTime);
+                return new DateTimeOffset(localTime, offset).ToUniversalTime();
             }
 
-            return d.ToUniversalTime();
+        }
+
+
+        /// <summary>
+        /// 沿本地时间向前或向后找到连续时钟切换区间以外的第一个整秒
+        /// </summary>
+        private static DateTimeOffset FindOutsideTransition(DateTimeOffset time, int direction, Func<DateTime, bool> inTransition)
+        {
+
+            while (inTransition(time.AddMinutes(direction).DateTime))
+            {
+                time = time.AddMinutes(direction);
+            }
+            do
+            {
+                time = time.AddSeconds(direction);
+            } while (inTransition(time.DateTime));
+            return time;
+
         }
 
 

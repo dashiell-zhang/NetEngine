@@ -298,6 +298,7 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
                         }
 
                         var roleList = await db.UserRole.Where(t => t.UserId == user.Id).ToListAsync();
+                        bool removedRole = false;
 
                         foreach (var item in roleList)
                         {
@@ -305,7 +306,14 @@ public class UserService(DatabaseContext db, IDistributedCache distributedCache,
                             {
                                 item.DeleteTime = DateTimeOffset.UtcNow;
                                 item.DeleteUserId = actorUserId;
+                                removedRole = true;
                             }
+                        }
+
+                        if (removedRole || roleIds.Count > 0)
+                        {
+                            // 角色关联也是用户编辑的一部分，使用用户行版本保护这次保存。
+                            db.Entry(user).Property(t => t.UpdateUserId).IsModified = true;
                         }
 
                         foreach (var item in roleIds)

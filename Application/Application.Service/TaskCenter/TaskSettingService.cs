@@ -20,10 +20,10 @@ public class TaskSettingService(QueueTaskManagement<DatabaseContext> management,
     /// <summary>
     /// 查询本业务任务配置并转换分页结果
     /// </summary>
-    public async Task<PageListDto<TaskSettingDto>> GetTaskSettingListAsync(PageRequestDto request, string? category)
+    public async Task<PageListDto<TaskSettingDto>> GetTaskSettingListAsync(PageRequestDto request, string? category, CancellationToken cancellationToken = default)
     {
 
-        var result = await management.QuerySettingsAsync(request.Skip(), request.PageSize, category);
+        var result = await management.QuerySettingsAsync(request.Skip(), request.PageSize, category, cancellationToken);
         return new PageListDto<TaskSettingDto>
         {
             Total = result.Total,
@@ -62,10 +62,10 @@ public class TaskSettingService(QueueTaskManagement<DatabaseContext> management,
     /// <summary>
     /// 获取本业务已声明的带参定时任务名称
     /// </summary>
-    public Task<List<string>> GetArgsScheduleTaskNameListAsync()
+    public Task<List<string>> GetArgsScheduleTaskNameListAsync(CancellationToken cancellationToken = default)
     {
 
-        return management.GetArgsScheduleNamesAsync();
+        return management.GetArgsScheduleNamesAsync(cancellationToken);
 
     }
 

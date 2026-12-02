@@ -1,4 +1,5 @@
 using Application.Model.Authorize;
+using Application.Model.Message;
 
 namespace Application.Interface;
 
@@ -42,6 +43,12 @@ public interface IAuthorizeService
     /// 发送短信验证手机号码所有权
     /// </summary>
     Task<bool> SendSMSVerifyCodeAsync(SendSMSVerifyCodeDto sendVerifyCode);
+
+
+    /// <summary>
+    /// 检查待发送的验证码是否仍在有效期内且与当前缓存一致
+    /// </summary>
+    Task<bool> CanSendSMSVerifyCodeAsync(SendSMSDto sms);
 
 
     /// <summary>

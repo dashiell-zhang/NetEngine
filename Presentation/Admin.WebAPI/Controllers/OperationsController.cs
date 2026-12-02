@@ -27,14 +27,14 @@ public class OperationsController(ILogManageService logManageService, ITaskSetti
     /// 获取日志列表
     /// </summary>
     [HttpGet]
-    public Task<PageListDto<LogDto>> GetLogList([FromQuery] LogPageRequestDto request) => logManageService.GetLogListAsync(request);
+    public Task<PageListDto<LogDto>> GetLogList([FromQuery] LogPageRequestDto request) => logManageService.GetLogListAsync(request, HttpContext.RequestAborted);
 
 
     /// <summary>
     /// 获取任务配置列表
     /// </summary>
     [HttpGet]
-    public Task<PageListDto<TaskSettingDto>> GetTaskSettingList([FromQuery] PageRequestDto request, [FromQuery] string? category) => taskSettingService.GetTaskSettingListAsync(request, category);
+    public Task<PageListDto<TaskSettingDto>> GetTaskSettingList([FromQuery] PageRequestDto request, [FromQuery] string? category) => taskSettingService.GetTaskSettingListAsync(request, category, HttpContext.RequestAborted);
 
 
     /// <summary>
@@ -48,7 +48,7 @@ public class OperationsController(ILogManageService logManageService, ITaskSetti
     /// 获取定时任务名称列表（去重）
     /// </summary>
     [HttpGet]
-    public Task<List<string>> GetArgsScheduleTaskNameList() => taskSettingService.GetArgsScheduleTaskNameListAsync();
+    public Task<List<string>> GetArgsScheduleTaskNameList() => taskSettingService.GetArgsScheduleTaskNameListAsync(HttpContext.RequestAborted);
 
 
     /// <summary>
@@ -62,7 +62,7 @@ public class OperationsController(ILogManageService logManageService, ITaskSetti
     /// 获取队列任务列表
     /// </summary>
     [HttpGet]
-    public Task<PageListDto<QueueTaskDto>> GetQueueTaskList([FromQuery] QueueTaskPageRequestDto request) => queueTaskManageService.GetQueueTaskListAsync(request);
+    public Task<PageListDto<QueueTaskDto>> GetQueueTaskList([FromQuery] QueueTaskPageRequestDto request) => queueTaskManageService.GetQueueTaskListAsync(request, HttpContext.RequestAborted);
 
 
     /// <summary>
@@ -76,14 +76,14 @@ public class OperationsController(ILogManageService logManageService, ITaskSetti
     /// 获取 LLM 应用配置列表
     /// </summary>
     [HttpGet]
-    public Task<PageListDto<LlmAppDto>> GetLlmAppList([FromQuery] LlmAppPageRequestDto request) => llmAppService.GetLlmAppListAsync(request);
+    public Task<PageListDto<LlmAppDto>> GetLlmAppList([FromQuery] LlmAppPageRequestDto request) => llmAppService.GetLlmAppListAsync(request, HttpContext.RequestAborted);
 
 
     /// <summary>
     /// 获取 LLM 调用日志列表
     /// </summary>
     [HttpGet]
-    public Task<PageListDto<LlmConversationDto>> GetLlmConversationList([FromQuery] LlmConversationPageRequestDto request) => llmConversationManageService.GetLlmConversationListAsync(request);
+    public Task<PageListDto<LlmConversationDto>> GetLlmConversationList([FromQuery] LlmConversationPageRequestDto request) => llmConversationManageService.GetLlmConversationListAsync(request, HttpContext.RequestAborted);
 
 
     /// <summary>

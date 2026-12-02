@@ -40,7 +40,7 @@ public class CacheDataFilter : Attribute, IAsyncActionFilter
         var distributedCache = context.HttpContext.RequestServices.GetRequiredService<IDistributedCache>();
         var cancellationToken = context.HttpContext.RequestAborted;
 
-        string cacheKey = "";
+        string? cacheKey = null;
         IDistributedLockHandle? lockHandle = null;
 
         try
@@ -60,7 +60,7 @@ public class CacheDataFilter : Attribute, IAsyncActionFilter
                 };
 
                 cacheKey = "CacheData_" + CryptoHelper.MD5HashData(JsonHelper.ObjectToJson(keyData));
-                var cacheInfo = await distributedCache.GetAsync<CachedResponse>(cacheKey, cancellationToken);
+                var cacheInfo = await ReadCachedResponseAsync(distributedCache, cacheKey, cancellationToken);
 
                 if (cacheInfo == null)
                 {
@@ -73,7 +73,7 @@ public class CacheDataFilter : Attribute, IAsyncActionFilter
                             await Task.Delay(200, cancellationToken);
                         }
 
-                        cacheInfo = await distributedCache.GetAsync<CachedResponse>(cacheKey, cancellationToken);
+                        cacheInfo = await ReadCachedResponseAsync(distributedCache, cacheKey, cancellationToken);
                     } while (lockHandle == null && cacheInfo == null);
                 }
 
@@ -97,7 +97,8 @@ public class CacheDataFilter : Attribute, IAsyncActionFilter
 
             try
             {
-                if (actionExecutedContext.Result is ObjectResult objectResult && objectResult.Value != null)
+                if (cacheKey is not null && actionExecutedContext.Exception is null
+                    && actionExecutedContext.Result is ObjectResult objectResult && objectResult.Value != null)
                 {
                     var jsonOptions = context.HttpContext.RequestServices.GetRequiredService<IOptions<JsonOptions>>().Value.JsonSerializerOptions;
                     var cachedResponse = new CachedResponse
@@ -108,7 +109,8 @@ public class CacheDataFilter : Attribute, IAsyncActionFilter
                             ? JsonSerializer.SerializeToElement(text)
                             : JsonSerializer.SerializeToElement(objectResult.Value, jsonOptions)
                     };
-                    await distributedCache.SetAsync(cacheKey, cachedResponse, TimeSpan.FromSeconds(TTL), cancellationToken: cancellationToken);
+                    await distributedCache.SetStringAsync(cacheKey, JsonHelper.ObjectToJson(cachedResponse),
+                        new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(TTL) }, cancellationToken);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -136,6 +138,18 @@ public class CacheDataFilter : Attribute, IAsyncActionFilter
                 }
             }
         }
+
+    }
+
+
+    /// <summary>
+    /// 读取缓存响应，读取和反序列化异常交由过滤器记录并回源
+    /// </summary>
+    private static async Task<CachedResponse?> ReadCachedResponseAsync(IDistributedCache cache, string key, CancellationToken cancellationToken)
+    {
+
+        var json = await cache.GetStringAsync(key, cancellationToken);
+        return json is null ? null : JsonHelper.JsonToObject<CachedResponse>(json);
 
     }
 

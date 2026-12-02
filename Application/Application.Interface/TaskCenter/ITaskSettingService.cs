@@ -12,7 +12,7 @@ public interface ITaskSettingService
     /// <summary>
     /// 查询本业务任务配置并转换分页结果
     /// </summary>
-    Task<PageListDto<TaskSettingDto>> GetTaskSettingListAsync(PageRequestDto request, string? category);
+    Task<PageListDto<TaskSettingDto>> GetTaskSettingListAsync(PageRequestDto request, string? category, CancellationToken cancellationToken = default);
 
 
     /// <summary>
@@ -24,7 +24,7 @@ public interface ITaskSettingService
     /// <summary>
     /// 获取本业务已声明的带参定时任务名称
     /// </summary>
-    Task<List<string>> GetArgsScheduleTaskNameListAsync();
+    Task<List<string>> GetArgsScheduleTaskNameListAsync(CancellationToken cancellationToken = default);
 
 
     /// <summary>

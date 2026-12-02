@@ -1,4 +1,5 @@
 using WebAPI.Core.Extensions;
+using Admin.WebAPI.Libraries;
 using Application.Model.Shared;
 using Application.Model.Site.Link;
 using Application.Model.Site.Site;
@@ -35,7 +36,7 @@ public class SiteController(ISiteService siteService, ILinkService linkService) 
     /// <param name="editSite"></param>
     /// <returns></returns>
     [HttpPost]
-    public Task<bool> EditSite(SiteDto editSite) => siteService.EditSiteAsync(editSite);
+    public Task<bool> EditSite(EditSiteRequest editSite) => siteService.EditSiteAsync(editSite);
 
 
 

@@ -18,10 +18,10 @@ public class QueueTaskManageService(QueueTaskManagement<DatabaseContext> managem
     /// <summary>
     /// 查询本业务队列并转换分页结果
     /// </summary>
-    public async Task<PageListDto<QueueTaskDto>> GetQueueTaskListAsync(QueueTaskPageRequestDto request)
+    public async Task<PageListDto<QueueTaskDto>> GetQueueTaskListAsync(QueueTaskPageRequestDto request, CancellationToken cancellationToken = default)
     {
 
-        var result = await management.QueryTasksAsync(request.Skip(), request.PageSize, request.IsSuccess, request.StartCreateTime, request.EndCreateTime, request.ParameterKeyword);
+        var result = await management.QueryTasksAsync(request.Skip(), request.PageSize, request.IsSuccess, request.StartCreateTime, request.EndCreateTime, request.ParameterKeyword, cancellationToken);
         return new PageListDto<QueueTaskDto>
         {
             Total = result.Total,

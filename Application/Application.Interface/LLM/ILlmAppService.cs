@@ -12,7 +12,7 @@ public interface ILlmAppService
     /// <summary>
     /// 获取 LLM 应用配置列表
     /// </summary>
-    Task<PageListDto<LlmAppDto>> GetLlmAppListAsync(LlmAppPageRequestDto request);
+    Task<PageListDto<LlmAppDto>> GetLlmAppListAsync(LlmAppPageRequestDto request, CancellationToken cancellationToken = default);
 
 
     /// <summary>

@@ -163,7 +163,7 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
     }
 
     /// <summary>
-    /// 执行已经领取的队列任务，按方法声明的返回类型提取默认回调参数
+    /// 执行已经领取的队列任务，按声明的返回类型校验任务对象并提取默认回调参数
     /// </summary>
     private async Task RunActionAsync(QueueTaskInfo queueTaskInfo, long queueTaskId, CancellationToken cancellationToken)
     {
@@ -222,9 +222,15 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
             }
 
             var returnType = queueTaskInfo.Method.ReturnType;
+            bool isReturnVoid = returnType == typeof(void);
             object? callbackResult = null;
-            if (invocation is Task task)
+            if (!isReturnVoid)
             {
+                if (invocation is not Task task)
+                {
+                    throw new InvalidOperationException($"队列任务 {queueTaskInfo.Name} 的方法 {TaskWorkerSelection.FormatMethod(queueTaskInfo.Method)} 返回了 null，必须返回非空的 Task 对象");
+                }
+
                 await task;
 
                 if (queueTask.CallbackName is not null && queueTask.CallbackParameter is null
@@ -234,7 +240,7 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
                 }
             }
 
-            await store.CompleteTaskAsync(queueTaskId, workerId, returnType == typeof(void), callbackResult, cancellationToken);
+            await store.CompleteTaskAsync(queueTaskId, workerId, isReturnVoid, callbackResult, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -244,7 +250,9 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
         {
             try
             {
-                await store.MarkTaskFailedAsync(queueTaskId, workerId, cancellationToken);
+                // 同步方法异常由反射包装，等待异步方法时会直接得到原异常
+                bool retryable = ex is not (NonRetryableQueueTaskException or TargetInvocationException { InnerException: NonRetryableQueueTaskException });
+                await store.MarkTaskFailedAsync(queueTaskId, workerId, cancellationToken, retryable);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

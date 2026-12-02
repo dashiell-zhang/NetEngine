@@ -221,11 +221,13 @@ public class AuthorizeMaintenanceService(DatabaseContext db, IdService idService
             .Where(t => modules.Contains(t.Module) && routes.Contains(t.Route))
             .ToListAsync();
 
-        var routeDict = dbFunctionRoutes.ToDictionary(t => t.Module + "|" + t.Route, t => t);
+        var routeDict = dbFunctionRoutes.GroupBy(t => (t.Module, t.Route)).ToDictionary(
+            group => group.Key,
+            group => group.SingleOrDefault(t => t.DeleteTime == null) ?? group.MaxBy(t => t.Id)!);
 
         foreach (var item in functionRoutes)
         {
-            string routeKey = item.Module + "|" + item.Route;
+            var routeKey = (item.Module, item.Route);
 
             if (!routeDict.TryGetValue(routeKey, out var functionRoute))
             {
@@ -259,7 +261,10 @@ public class AuthorizeMaintenanceService(DatabaseContext db, IdService idService
     private async Task EnsureAdminUserRoleAsync(long userId, long roleId)
     {
 
-        var userRole = await db.UserRole.IgnoreQueryFilters().FirstOrDefaultAsync(t => t.UserId == userId && t.RoleId == roleId);
+        var userRole = await db.UserRole.IgnoreQueryFilters()
+            .Where(t => t.UserId == userId && t.RoleId == roleId)
+            .OrderBy(t => t.DeleteTime != null).ThenByDescending(t => t.Id)
+            .FirstOrDefaultAsync();
 
         if (userRole == null)
         {
@@ -303,7 +308,9 @@ public class AuthorizeMaintenanceService(DatabaseContext db, IdService idService
 
         var functionIdList = await db.Function.Select(t => t.Id).ToListAsync();
         var dbFunctionAuthorizes = await db.FunctionAuthorize.IgnoreQueryFilters().Where(t => t.RoleId == roleId && t.UserId == null).ToListAsync();
-        var functionAuthorizeDict = dbFunctionAuthorizes.ToDictionary(t => t.FunctionId, t => t);
+        var functionAuthorizeDict = dbFunctionAuthorizes.GroupBy(t => t.FunctionId).ToDictionary(
+            group => group.Key,
+            group => group.SingleOrDefault(t => t.DeleteTime == null) ?? group.MaxBy(t => t.Id)!);
 
         foreach (var functionId in functionIdList)
         {

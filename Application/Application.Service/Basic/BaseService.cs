@@ -109,7 +109,10 @@ public class BaseService(ReadDatabaseContext readDb, IDistributedCache distribut
 
         var image = ImgHelper.GetVerifyCode(text);
 
-        await distributedCache.SetAsync(cacheKey, text, TimeSpan.FromMinutes(5));
+        await distributedCache.SetStringAsync(cacheKey, text, new DistributedCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5)
+        });
 
         return image;
     }

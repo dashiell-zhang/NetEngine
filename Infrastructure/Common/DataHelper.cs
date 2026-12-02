@@ -129,6 +129,12 @@ public partial class DataHelper
         object drValue = row[column];
         Type propertyType = pi.PropertyType;
         Type targetType = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
+        if (drValue is TimeOnly or DateTimeOffset && drValue.GetType() == targetType)
+        {
+            pi.SetValue(model, drValue);
+            return;
+        }
+
         bool isNullable = Nullable.GetUnderlyingType(propertyType) != null || !propertyType.IsValueType;
         string drValueStr = $"{drValue}".Trim();
 

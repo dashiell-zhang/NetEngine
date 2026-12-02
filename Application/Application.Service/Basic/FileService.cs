@@ -6,9 +6,12 @@ using IdentifierGenerator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Npgsql;
 using Repository;
 using Repository.Database;
 using SourceGenerator.Runtime.Attributes;
+using System.Collections.Concurrent;
 
 namespace Application.Service.Basic;
 
@@ -16,8 +19,57 @@ namespace Application.Service.Basic;
 /// 提供统一文件上传、访问、绑定和删除能力
 /// </summary>
 [RegisterService(typeof(IFileService), Lifetime = ServiceLifetime.Scoped)]
-public class FileService(IdService idService, DatabaseContext db, IConfiguration configuration, IHttpClientFactory httpClientFactory, IFileStorage? fileStorage = null) : IFileService
+public class FileService(IdService idService, DatabaseContext db, IConfiguration configuration, IHttpClientFactory httpClientFactory, IFileStorage? fileStorage = null, ILogger<FileService>? logger = null) : IFileService, IDisposable
 {
+    private readonly ConcurrentStack<DirectoryInfo> downloadDirectories = new();
+
+    /// <inheritdoc/>
+    public async Task<(string Name, string StoragePath, string PhysicalPath)?> GetReadableFileAsync(long fileId, string rootPath, CancellationToken cancellationToken = default)
+    {
+        var file = await db.StoredFile.Where(t => t.Id == fileId)
+            .Select(t => new { t.Name, t.Path, t.IsPublicRead })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (file == null || (fileStorage != null && !file.IsPublicRead))
+        {
+            return null;
+        }
+
+        if (fileStorage == null)
+        {
+            return (file.Name, file.Path, Path.Combine(rootPath, file.Path));
+        }
+
+        var directory = Directory.CreateTempSubdirectory("NetEngine-download-");
+        downloadDirectories.Push(directory);
+        var downloadPath = Path.Combine(directory.FullName, "content");
+        bool downloaded = await fileStorage.FileDownloadAsync(file.Path, downloadPath);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!downloaded)
+        {
+            throw new CustomException("文件下载失败");
+        }
+
+        return (file.Name, file.Path, downloadPath);
+    }
+
+    /// <summary>
+    /// 响应发送结束后，清理本作用域下载的文件，包括未完整下载的文件。
+    /// </summary>
+    public void Dispose()
+    {
+        while (downloadDirectories.TryPop(out var directory))
+        {
+            try
+            {
+                directory.Delete(recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger?.LogWarning(ex, "文件下载临时目录清理失败 {Directory}", directory.FullName);
+            }
+        }
+    }
 
     /// <summary>
     /// 查询文件元数据供宿主生成文件或图片响应
@@ -93,15 +145,13 @@ public class FileService(IdService idService, DatabaseContext db, IConfiguration
                 uploadFile.Key = null;
             }
 
-            filePath = Path.Combine(basePath, fileName).Replace(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
             StoredFile f = new()
             {
                 Id = idService.GetId(),
                 Name = uploadFile.FileName,
                 Length = fileLength,
                 IsPublicRead = uploadFile.IsPublicRead,
-                Path = filePath,
+                Path = Path.Combine(basePath, fileName).Replace(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
                 Table = uploadFile.Business,
                 TableId = uploadFile.Key,
                 Sign = uploadFile.Sign,
@@ -109,7 +159,31 @@ public class FileService(IdService idService, DatabaseContext db, IConfiguration
             };
 
             db.StoredFile.Add(f);
-            await db.SaveChangesAsync();
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateException ex) when (fileStorage == null
+                && ex.Entries.Count == 1 && ex.Entries[0].Entity == f
+                && ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable
+                    or PostgresErrorCodes.ForeignKeyViolation or PostgresErrorCodes.NotNullViolation
+                    or PostgresErrorCodes.CheckViolation or PostgresErrorCodes.UniqueViolation })
+            {
+                // 本地 Move 不覆盖已有文件；仅在数据库明确拒绝本条 INSERT 时回收本次新文件。
+                db.Entry(f).State = EntityState.Detached;
+                if (!IOHelper.DeleteFile(filePath))
+                {
+                    try
+                    {
+                        logger?.LogWarning("上传文件的元数据插入被拒绝，清理本地文件失败 {FilePath}", filePath);
+                    }
+                    catch (Exception)
+                    {
+                        // 日志提供器的异常不能覆盖数据库原始错误。
+                    }
+                }
+                throw;
+            }
 
             return f.Id;
         }
@@ -299,7 +373,8 @@ public class FileService(IdService idService, DatabaseContext db, IConfiguration
 
         if (isPublicRead || fileStorage == null)
         {
-            return (configuration["FileServerUrl"] ?? "") + path;
+            var prefix = configuration["FileServerUrl"];
+            return string.IsNullOrEmpty(prefix) ? path : $"{prefix.TrimEnd('/')}/{path.TrimStart('/')}";
         }
 
         return fileStorage.GetFileUrl(path, TimeSpan.FromMinutes(10), isInline)

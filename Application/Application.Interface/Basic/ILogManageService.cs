@@ -12,6 +12,6 @@ public interface ILogManageService
     /// <summary>
     /// 获取日志列表
     /// </summary>
-    Task<PageListDto<LogDto>> GetLogListAsync(LogPageRequestDto request);
+    Task<PageListDto<LogDto>> GetLogListAsync(LogPageRequestDto request, CancellationToken cancellationToken = default);
 
 }

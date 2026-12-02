@@ -205,28 +205,18 @@ public sealed partial class QueueTaskStore<TContext>(IDbContextFactory<TContext>
 
 
     /// <summary>
-    /// 将执行异常的任务恢复为待重试或失败状态
+    /// 按执行者和运行状态原子记录失败，保留实际执行次数
     /// </summary>
-    public async Task MarkTaskFailedAsync(long queueTaskId, string workerId, CancellationToken cancellationToken = default)
+    public async Task MarkTaskFailedAsync(long queueTaskId, string workerId, CancellationToken cancellationToken = default, bool retryable = true)
     {
+
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        await db.Set<Models.QueueTask>()
+            .Where(task => task.Id == queueTaskId && task.WorkerId == workerId && task.Status == QueueTaskStatus.Running && task.SuccessTime == null)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(task => task.LeaseExpireTime, (DateTimeOffset?)null)
+                .SetProperty(task => task.Status, task => retryable && task.Count < MaxRetryCount ? QueueTaskStatus.Pending : QueueTaskStatus.Failed), cancellationToken);
 
-        var queueTask = await db.Set<Models.QueueTask>().FirstOrDefaultAsync(t => t.Id == queueTaskId, cancellationToken);
-        if (queueTask == null || queueTask.SuccessTime != null || queueTask.WorkerId != workerId || queueTask.Status != QueueTaskStatus.Running)
-        {
-            return;
-        }
-
-        queueTask.LeaseExpireTime = null;
-        queueTask.Status = queueTask.Count >= MaxRetryCount ? QueueTaskStatus.Failed : QueueTaskStatus.Pending;
-
-        try
-        {
-            await db.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-        }
     }
 
 }

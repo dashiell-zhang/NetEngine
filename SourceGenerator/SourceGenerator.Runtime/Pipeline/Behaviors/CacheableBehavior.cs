@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using SourceGenerator.Runtime.Pipeline.Internal;
 using SourceGenerator.Runtime.Serialization;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 namespace SourceGenerator.Runtime.Pipeline.Behaviors;
 
@@ -17,6 +18,37 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
     /// 缓存回源保护锁的默认租约时长
     /// </summary>
     private static readonly TimeSpan CacheLockExpiry = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// 首次写缓存时保留调用方配置的 JSON 契约，只在集合开始枚举前检查实际类型
+    /// </summary>
+    private static readonly Lazy<JsonSerializerOptions> CacheWriteOptions = new(() =>
+    {
+        JsonUtil.JsonOpts.MakeReadOnly(populateMissingResolver: true);
+        return new JsonSerializerOptions(JsonUtil.JsonOpts)
+        {
+            TypeInfoResolver = JsonUtil.JsonOpts.TypeInfoResolver!.WithAddedModifier(info =>
+            {
+                if (info.Kind is JsonTypeInfoKind.Enumerable or JsonTypeInfoKind.Dictionary)
+                {
+                    var before = info.OnSerializing;
+                    info.OnSerializing = value =>
+                    {
+                        if (JsonUtil.IsUnenumeratedSequence(value.GetType()))
+                            throw new UncacheableSequenceException();
+
+                        before?.Invoke(value);
+                    };
+                }
+            })
+        };
+    });
+
+
+    /// <summary>
+    /// 终止本次缓存序列化，让调用方自行读取延迟结果
+    /// </summary>
+    private sealed class UncacheableSequenceException : Exception { }
 
     /// <summary>
     /// 尝试从缓存中读取结果 未命中时调用下游并将结果写入缓存
@@ -236,7 +268,7 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
 
         try
         {
-            var json = JsonSerializer.Serialize<T>(value, JsonUtil.JsonOpts);
+            var json = JsonSerializer.Serialize(value, CacheWriteOptions.Value);
             await cacheSvc.SetStringAsync(cacheKey, json, new DistributedCacheEntryOptions
             {
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(cache.TtlSeconds)
@@ -244,6 +276,10 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
 
             if (logger?.IsEnabled(LogLevel.Information) == true)
                 logger.LogInformation("Cache set method={Method} traceId={TraceId} ttl={TtlSeconds}", method, traceId, cache.TtlSeconds);
+        }
+        catch (UncacheableSequenceException)
+        {
+            // 结果仍由调用方持有，未完成的 JSON 不写入缓存
         }
         catch (OperationCanceledException)
         {

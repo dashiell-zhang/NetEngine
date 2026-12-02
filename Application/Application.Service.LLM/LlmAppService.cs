@@ -26,7 +26,7 @@ public class LlmAppService(DatabaseContext db, IdService idService, ILlmClientFa
     /// <summary>
     /// 获取 LLM 应用配置列表
     /// </summary>
-    public async Task<PageListDto<LlmAppDto>> GetLlmAppListAsync(LlmAppPageRequestDto request)
+    public async Task<PageListDto<LlmAppDto>> GetLlmAppListAsync(LlmAppPageRequestDto request, CancellationToken cancellationToken = default)
     {
 
         PageListDto<LlmAppDto> result = new();
@@ -47,7 +47,7 @@ public class LlmAppService(DatabaseContext db, IdService idService, ILlmClientFa
             query = query.Where(t => t.IsEnable == request.IsEnable.Value);
         }
 
-        result.Total = await query.CountAsync();
+        result.Total = await query.CountAsync(cancellationToken);
 
         if (result.Total != 0)
         {
@@ -80,7 +80,7 @@ public class LlmAppService(DatabaseContext db, IdService idService, ILlmClientFa
                 })
                 .Skip(skip)
                 .Take(request.PageSize)
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
         }
 
         return result;

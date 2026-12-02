@@ -375,6 +375,30 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
 
 
     /// <summary>
+    /// 优先使用手填摘要，自动截取正文时保留完整的 Unicode 代理对
+    /// </summary>
+    private static string? GetArticleDigest(EditArticleDto article)
+    {
+
+        if (!string.IsNullOrEmpty(article.Digest) || string.IsNullOrEmpty(article.Content))
+        {
+            return article.Digest;
+        }
+
+        const int maxLength = 255;
+        var text = StringHelper.RemoveHtml(article.Content);
+        if (text.Length <= maxLength)
+        {
+            return text;
+        }
+
+        var length = char.IsSurrogatePair(text, maxLength - 1) ? maxLength - 1 : maxLength;
+        return text[..length];
+
+    }
+
+
+    /// <summary>
     /// 创建文章
     /// </summary>
     /// <param name="actorUserId">行为发起人用户ID</param>
@@ -394,22 +418,13 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
             CreateUserId = actorUserId,
             Title = createArticle.Title,
             Content = createArticle.Content,
+            Digest = GetArticleDigest(createArticle),
             CategoryId = categoryId,
             IsRecommend = createArticle.IsRecommend,
             IsDisplay = createArticle.IsDisplay,
             Sort = createArticle.Sort,
             ClickCount = createArticle.ClickCount
         };
-
-        if (string.IsNullOrEmpty(createArticle.Digest) && !string.IsNullOrEmpty(createArticle.Content))
-        {
-            string content = StringHelper.RemoveHtml(createArticle.Content);
-            article.Digest = content.Length > 255 ? content[..255] : content;
-        }
-        else
-        {
-            article.Digest = createArticle.Digest!;
-        }
 
         db.Article.Add(article);
 
@@ -448,20 +463,11 @@ public class ArticleService(DatabaseContext db, IdService idService, IFileServic
             article.CategoryId = categoryId;
             article.Title = updateArticle.Title;
             article.Content = updateArticle.Content;
+            article.Digest = GetArticleDigest(updateArticle);
             article.IsRecommend = updateArticle.IsRecommend;
             article.IsDisplay = updateArticle.IsDisplay;
             article.Sort = updateArticle.Sort;
             article.ClickCount = updateArticle.ClickCount;
-
-            if (string.IsNullOrEmpty(updateArticle.Digest) && !string.IsNullOrEmpty(updateArticle.Content))
-            {
-                string content = StringHelper.RemoveHtml(updateArticle.Content);
-                article.Digest = content.Length > 255 ? content[..255] : content;
-            }
-            else
-            {
-                article.Digest = updateArticle.Digest;
-            }
 
             await fileService.SyncContentFilesAsync(actorUserId, "Article", uploadKey, article.Id, updateArticle.ContentFileIdList ?? []);
             await fileService.SyncCoverFilesAsync(actorUserId, "Article", uploadKey, article.Id, updateArticle.RemovedCoverFileIds);

@@ -45,9 +45,9 @@ public interface IQueueTaskStore
 
 
     /// <summary>
-    /// 将当前执行者的失败任务恢复为可重试或失败状态
+    /// 记录当前执行者的失败，明确不可重试时直接结束自动执行
     /// </summary>
-    Task MarkTaskFailedAsync(long queueTaskId, string workerId, CancellationToken cancellationToken = default);
+    Task MarkTaskFailedAsync(long queueTaskId, string workerId, CancellationToken cancellationToken = default, bool retryable = true);
 
 
     /// <summary>

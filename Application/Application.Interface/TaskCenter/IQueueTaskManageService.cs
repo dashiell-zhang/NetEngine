@@ -12,7 +12,7 @@ public interface IQueueTaskManageService
     /// <summary>
     /// 查询本业务队列并转换分页结果
     /// </summary>
-    Task<PageListDto<QueueTaskDto>> GetQueueTaskListAsync(QueueTaskPageRequestDto request);
+    Task<PageListDto<QueueTaskDto>> GetQueueTaskListAsync(QueueTaskPageRequestDto request, CancellationToken cancellationToken = default);
 
 
     /// <summary>

@@ -150,6 +150,8 @@ public class ProductService : IProductService
 
 日志级别检查或写入失败时，业务调用仍会执行，调用方仍能取得业务返回值或收到原始业务异常
 
+参数和结果日志会展开数组、`List<T>`、`Dictionary<TKey, TValue>` 等已知内存集合。延迟序列和无法确认可重复读取的集合保留为 `"<sequence-not-enumerated>"`，嵌套成员同样适用。
+
 ```csharp
 [Logging]
 public virtual Task SyncAsync(CancellationToken cancellationToken)
@@ -175,6 +177,7 @@ public virtual Task<ProductDto> GetAsync(long id, CancellationToken cancellation
 - `TtlSeconds` 默认 `60`，必须大于 `0`
 - `void` 和无结果的 `Task` 不写入缓存
 - 缓存结果按照方法声明的返回类型序列化和反序列化，不自动保存实际运行时类型
+- 当结果或其 DTO 成员含有延迟序列时，跳过本次缓存写入，由调用方枚举原结果。数组、`List<T>`、`Dictionary<TKey, TValue>` 和 `HashSet<T>` 等已知内存集合可正常缓存
 - 声明为父类、接口或 `object` 时，派生类型特有数据可能无法在缓存命中后恢复；确需多态缓存时，应使用 `System.Text.Json` 的 `JsonPolymorphic`、`JsonDerivedType` 或自定义 `JsonConverter` 明确配置类型协议
 - 普通缓存场景建议返回具体 DTO，生成器不尝试证明任意返回对象能否完整 JSON 往返
 - 使用 `[Cacheable]` 的宿主必须注册 `IDistributedCache`，未注册时调用会抛出 `InvalidOperationException`

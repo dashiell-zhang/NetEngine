@@ -38,13 +38,10 @@ public class GlobalError
             ? new { truncated, preview = parametersJson[..maxParameterPreviewLength] }
             : parameters;
 
-        var authorization = httpContext.Request.Headers.Authorization.ToString();
-
         var content = new
         {
             path = truncated ? httpContext.GetBaseUrl() + httpContext.Request.Path : httpContext.GetUrl(),
             parameters = loggedParameters,
-            authorization,
             error = new
             {
                 error?.Source,

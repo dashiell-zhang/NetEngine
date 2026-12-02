@@ -18,7 +18,7 @@ public class LlmConversationManageService(ReadDatabaseContext readDb) : ILlmConv
     /// <summary>
     /// 分页查询会话记录，包含已删除应用的历史调用
     /// </summary>
-    public async Task<PageListDto<LlmConversationDto>> GetLlmConversationListAsync(LlmConversationPageRequestDto request)
+    public async Task<PageListDto<LlmConversationDto>> GetLlmConversationListAsync(LlmConversationPageRequestDto request, CancellationToken cancellationToken = default)
     {
 
         PageListDto<LlmConversationDto> result = new();
@@ -50,7 +50,7 @@ public class LlmConversationManageService(ReadDatabaseContext readDb) : ILlmConv
             query = query.Where(t => t.CreateTime <= endTime);
         }
 
-        result.Total = await query.CountAsync();
+        result.Total = await query.CountAsync(cancellationToken);
 
         if (result.Total != 0)
         {
@@ -78,7 +78,7 @@ public class LlmConversationManageService(ReadDatabaseContext readDb) : ILlmConv
                 })
                 .Skip(skip)
                 .Take(request.PageSize)
-                .ToListAsync();
+                .ToListAsync(cancellationToken);
         }
 
         return result;

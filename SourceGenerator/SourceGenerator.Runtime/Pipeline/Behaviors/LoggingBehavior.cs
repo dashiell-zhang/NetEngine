@@ -182,7 +182,7 @@ public sealed class LoggingBehavior : IInvocationAsyncBehavior, IInvocationBehav
     {
 
         var payload = CreatePayload(ctx, "executing");
-        ctx.Logger?.LogInformation("{Invocation}", JsonUtil.ToJson(payload));
+        ctx.Logger?.LogInformation("{Invocation}", JsonUtil.ToLogJson(payload));
 
     }
 
@@ -208,7 +208,7 @@ public sealed class LoggingBehavior : IInvocationAsyncBehavior, IInvocationBehav
             payload["durationMs"] = durationMs.Value;
         }
 
-        ctx.Logger?.LogInformation("{Invocation}", JsonUtil.ToJson(payload));
+        ctx.Logger?.LogInformation("{Invocation}", JsonUtil.ToLogJson(payload));
 
     }
 
@@ -238,7 +238,7 @@ public sealed class LoggingBehavior : IInvocationAsyncBehavior, IInvocationBehav
             payload["durationMs"] = durationMs.Value;
         }
 
-        ctx.Logger?.LogError("{Invocation}", JsonUtil.ToJson(payload));
+        ctx.Logger?.LogError("{Invocation}", JsonUtil.ToLogJson(payload));
 
     }
 

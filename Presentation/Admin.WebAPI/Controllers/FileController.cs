@@ -84,19 +84,20 @@ public class FileController(IFileService fileService, IWebHostEnvironment webHos
     /// 通过文件ID获取文件
     /// </summary>
     /// <param name="fileid">文件ID</param>
+    /// <param name="cancellationToken">请求取消令牌</param>
     /// <returns></returns>
     [AllowAnonymous]
     [HttpGet]
-    public async Task<FileResult?> GetFile(long fileid)
+    public async Task<FileResult?> GetFile(long fileid, CancellationToken cancellationToken = default)
     {
 
-        var file = await fileService.GetFileAsync(fileid);
+        var result = await fileService.GetReadableFileAsync(fileid, savePath, cancellationToken);
 
-        if (file != null)
+        if (result is { } file)
         {
-            string physicalPath = Path.Combine(savePath, file.Path); ;
+            var physicalPath = file.PhysicalPath;
 
-            string fileExt = Path.GetExtension(file.Path);
+            string fileExt = Path.GetExtension(file.StoragePath);
 
             FileExtensionContentTypeProvider provider = new();
 
@@ -119,20 +120,21 @@ public class FileController(IFileService fileService, IWebHostEnvironment webHos
     /// <param name="fileId">图片ID</param>
     /// <param name="width">宽度</param>
     /// <param name="height">高度</param>
+    /// <param name="cancellationToken">请求取消令牌</param>
     /// <returns></returns>
     /// <remarks>不指定宽高参数,返回原图</remarks>
     [AllowAnonymous]
     [HttpGet]
-    public async Task<FileResult?> GetImage(long fileId, int width, int height)
+    public async Task<FileResult?> GetImage(long fileId, int width, int height, CancellationToken cancellationToken = default)
     {
 
-        var file = await fileService.GetFileAsync(fileId);
+        var result = await fileService.GetReadableFileAsync(fileId, savePath, cancellationToken);
 
-        if (file != null)
+        if (result is { } file)
         {
-            var physicalPath = Path.Combine(savePath, file.Path);
+            var physicalPath = file.PhysicalPath;
 
-            string fileExt = Path.GetExtension(file.Path);
+            string fileExt = Path.GetExtension(file.StoragePath);
             FileExtensionContentTypeProvider provider = new();
             var memi = provider.Mappings[fileExt];
 
@@ -151,20 +153,13 @@ public class FileController(IFileService fileService, IWebHostEnvironment webHos
                 else
                 {
 
-                    if (width != 0 && height == 0)
+                    if (width > 0 && height == 0)
                     {
-                        var percent = width / (float)original.Width;
-
-                        width = (int)(original.Width * percent);
-                        height = (int)(original.Height * percent);
+                        height = (int)Math.Max(1L, (long)original.Height * width / original.Width);
                     }
-
-                    if (width == 0 && height != 0)
+                    else if (width == 0 && height > 0)
                     {
-                        var percent = height / (float)original.Height;
-
-                        width = (int)(original.Width * percent);
-                        height = (int)(original.Height * percent);
+                        width = (int)Math.Max(1L, (long)original.Width * height / original.Height);
                     }
 
                     using var resizeBitmap = original.Resize(new SKImageInfo(width, height), new SKSamplingOptions(SKFilterMode.Nearest, SKMipmapMode.None));

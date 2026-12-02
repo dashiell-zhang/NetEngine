@@ -46,7 +46,7 @@ public class AliCloudStorage : IFileStorage
             Key = remotePath
         });
 
-        return result.StatusCode == 200;
+        return result.StatusCode == 204;
     }
 
 

@@ -119,7 +119,7 @@ internal class ScheduleTaskBackgroundService(IServiceProvider serviceProvider, I
     private readonly MethodInfo jsonCloneObject = typeof(JsonHelper).GetMethod("JsonCloneObject", BindingFlags.Static | BindingFlags.Public)!;
 
     /// <summary>
-    /// 执行任务并异步释放作用域，返回实际完成状态供停机排空等待
+    /// 执行定时任务并等待异步方法返回的任务对象完成，供停机排空等待
     /// </summary>
     private async Task RunActionAsync(ScheduleTaskInfo scheduleTaskInfo, string key)
     {
@@ -133,28 +133,27 @@ internal class ScheduleTaskBackgroundService(IServiceProvider serviceProvider, I
 
             var parameterType = scheduleTaskInfo.Method.GetParameters().FirstOrDefault()?.ParameterType;
 
-            Object? returnObject = null;
+            object?[]? arguments = null;
 
             if (parameterType != null)
             {
-                if (scheduleTaskInfo.Parameter != null)
-                {
-                    var parameter = jsonCloneObject.MakeGenericMethod(parameterType).Invoke(null, [scheduleTaskInfo.Parameter])!;
-
-                    returnObject = scheduleTaskInfo.Method.Invoke(serviceInstance, [parameter]);
-                }
-                else
+                if (scheduleTaskInfo.Parameter == null)
                 {
                     logger.LogError("{Method}方法要求有参数，但任务记录缺少参数", scheduleTaskInfo.Method);
+                    return;
                 }
-            }
-            else
-            {
-                returnObject = scheduleTaskInfo.Method.Invoke(serviceInstance, null);
+
+                arguments = [jsonCloneObject.MakeGenericMethod(parameterType).Invoke(null, [scheduleTaskInfo.Parameter])];
             }
 
-            if (returnObject is Task task)
+            var invocation = scheduleTaskInfo.Method.Invoke(serviceInstance, arguments);
+            if (scheduleTaskInfo.Method.ReturnType != typeof(void))
             {
+                if (invocation is not Task task)
+                {
+                    throw new InvalidOperationException($"定时任务 {scheduleTaskInfo.Name} 的方法 {TaskWorkerSelection.FormatMethod(scheduleTaskInfo.Method)} 返回了 null，必须返回非空的 Task 对象");
+                }
+
                 await task;
             }
 

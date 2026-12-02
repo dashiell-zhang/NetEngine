@@ -215,9 +215,9 @@ public sealed class QueueTaskManagement<TContext>(IDbContextFactory<TContext> fa
             CronHelper.Validate(cron);
             return cron;
         }
-        catch (FormatException)
+        catch (FormatException ex)
         {
-            throw new CustomException("Cron 表达式无效");
+            throw new CustomException(ex.Message, ex);
         }
 
     }

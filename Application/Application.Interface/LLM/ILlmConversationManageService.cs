@@ -12,6 +12,6 @@ public interface ILlmConversationManageService
     /// <summary>
     /// 获取 LLM 调用日志列表
     /// </summary>
-    Task<PageListDto<LlmConversationDto>> GetLlmConversationListAsync(LlmConversationPageRequestDto request);
+    Task<PageListDto<LlmConversationDto>> GetLlmConversationListAsync(LlmConversationPageRequestDto request, CancellationToken cancellationToken = default);
 
 }

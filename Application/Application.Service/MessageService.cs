@@ -1,6 +1,5 @@
 using Application.Interface;
 using Application.Model.Message;
-using Common;
 using FileStorage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -34,61 +33,40 @@ namespace Application.Service
             var accountName = "";
             var accountPassword = "";
 
-            Dictionary<string, string> filePaths = [];
-            List<string> tempFiles = [];
-
-            if (email.FileIdList != null)
+            DirectoryInfo? tempDirectory = null;
+            try
             {
-                var files = await db.StoredFile.Where(t => email.FileIdList.Contains(t.Id)).Select(t => new { t.Id, t.Name, t.Path }).ToListAsync();
-
-                foreach (var fileId in email.FileIdList)
+                Dictionary<string, string> filePaths = [];
+                if (email.FileIdList != null)
                 {
-                    var file = files.Where(t => t.Id == fileId).Select(t => new { t.Name, t.Path }).First();
-
-                    var localPath = Path.Combine(rootPath, file.Path);
-                    var directoryName = Path.GetDirectoryName(localPath)!;
-
-                    if (!Directory.Exists(directoryName))
+                    var files = await db.StoredFile.Where(t => email.FileIdList.Contains(t.Id)).Select(t => new { t.Id, t.Name, t.Path }).ToListAsync();
+                    foreach (var fileId in email.FileIdList)
                     {
-                        Directory.CreateDirectory(directoryName);
-                    }
-
-                    bool downloadState = true;
-
-                    if (fileStorage != null)
-                    {
-                        downloadState = await fileStorage.FileDownloadAsync(file.Path, localPath);
-
-                        if (!downloadState)
+                        var file = files.First(t => t.Id == fileId);
+                        var localPath = Path.Combine(rootPath, file.Path);
+                        if (fileStorage != null)
                         {
-                            logger.LogError("{FileId}文件下载失败", fileId);
-                            throw new Exception(fileId + "文件下载失败");
+                            tempDirectory ??= Directory.CreateTempSubdirectory("NetEngine-mail-");
+                            localPath = Path.Combine(tempDirectory.FullName, fileId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                            if (!await fileStorage.FileDownloadAsync(file.Path, localPath))
+                            {
+                                logger.LogError("{FileId}文件下载失败", fileId);
+                                throw new Exception(fileId + "文件下载失败");
+                            }
                         }
 
-                        // 记录需要删除的临时文件
-                        tempFiles.Add(localPath);
-                    }
-
-                    if (downloadState)
-                    {
                         filePaths.Add(localPath, file.Name);
                     }
                 }
-            }
 
-            using SmtpClient smtpClient = new(smtpServer, 587);
-            smtpClient.Credentials = new NetworkCredential(accountName, accountPassword);
-            smtpClient.EnableSsl = true;
+                using SmtpClient smtpClient = new(smtpServer, 587);
+                smtpClient.Credentials = new NetworkCredential(accountName, accountPassword);
+                smtpClient.EnableSsl = true;
 
-            using (MailMessage message = new())
-            {
+                using MailMessage message = new();
                 foreach (var filePath in filePaths)
                 {
-                    Attachment data = new(filePath.Key, MediaTypeNames.Application.Octet)
-                    {
-                        Name = filePath.Value
-                    };
-                    message.Attachments.Add(data);
+                    message.Attachments.Add(new Attachment(filePath.Key, MediaTypeNames.Application.Octet) { Name = filePath.Value });
                 }
 
                 message.From = new(accountName, email.FromDisplayName);
@@ -100,16 +78,29 @@ namespace Application.Service
 
                 message.Subject = email.Subject;
                 message.Body = email.Body;
-
                 message.IsBodyHtml = email.IsBodyHtml;
-
                 await smtpClient.SendMailAsync(message);
             }
-
-            // 只删除从云存储下载的临时文件
-            foreach (var tempFile in tempFiles)
+            finally
             {
-                IOHelper.DeleteFile(tempFile);
+                if (tempDirectory != null)
+                {
+                    try
+                    {
+                        tempDirectory.Delete(recursive: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        try
+                        {
+                            logger.LogWarning(ex, "邮件附件临时目录清理失败 {Directory}", tempDirectory.FullName);
+                        }
+                        catch (Exception)
+                        {
+                            // 清理告警不能覆盖本次邮件的发送结果
+                        }
+                    }
+                }
             }
 
         }

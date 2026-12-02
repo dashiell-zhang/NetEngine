@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace SourceGenerator.Runtime.Serialization;
@@ -13,8 +14,24 @@ namespace SourceGenerator.Runtime.Serialization;
 /// <summary>
 /// 为运行时提供统一的 JSON 序列化和反序列化工具
 /// </summary>
-public static class JsonUtil
+public static partial class JsonUtil
 {
+
+    /// <summary>
+    /// 判断日志或缓存写入时是否应跳过枚举，只展开已知持有内存数据的具体集合
+    /// </summary>
+    internal static bool IsUnenumeratedSequence(Type type)
+    {
+
+        if (!typeof(IEnumerable).IsAssignableFrom(type) || type == typeof(string) || type.IsArray || typeof(JsonNode).IsAssignableFrom(type))
+            return false;
+
+        // 仅凭 IList 或字典接口无法排除延迟迭代器和包装任意数据源的集合
+        var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
+        return definition != typeof(List<>) && definition != typeof(Dictionary<,>) && definition != typeof(HashSet<>);
+
+    }
+
 
     /// <summary>
     /// 参数键对象图允许的最大递归深度
@@ -95,36 +112,40 @@ public static class JsonUtil
 
 
     /// <summary>
-    /// 用于创建独立日志快照且不生成跨快照冲突的引用标识
-    /// </summary>
-    private static readonly JsonSerializerOptions SnapshotJsonOpts = new(JsonOpts)
-    {
-        ReferenceHandler = ReferenceHandler.IgnoreCycles
-    };
-
-
-    /// <summary>
     /// 将对象序列化为 JSON 字符串 在序列化和字符串转换失败时返回固定占位符
     /// </summary>
     /// <param name="value">待序列化的对象</param>
     /// <returns>JSON 字符串 回退字符串或失败占位符</returns>
     public static string ToJson(object? value)
     {
+
         try
         {
             return JsonSerializer.Serialize(value, JsonOpts);
         }
         catch
         {
-            try
-            {
-                return value?.ToString() ?? "<null>";
-            }
-            catch
-            {
-                return "<serialization-failed>";
-            }
+            return GetSerializationFallback(value);
         }
+
+    }
+
+
+    /// <summary>
+    /// 获取序列化失败时的字符串表示或固定占位
+    /// </summary>
+    private static string GetSerializationFallback(object? value)
+    {
+
+        try
+        {
+            return value?.ToString() ?? "<null>";
+        }
+        catch
+        {
+            return "<serialization-failed>";
+        }
+
     }
 
 
@@ -141,18 +162,11 @@ public static class JsonUtil
 
         try
         {
-            return JsonSerializer.SerializeToElement(value, value.GetType(), SnapshotJsonOpts);
+            return SerializeLog(options => JsonSerializer.SerializeToElement(value, value.GetType(), options.Snapshot));
         }
         catch
         {
-            try
-            {
-                return value.ToString() ?? "<null>";
-            }
-            catch
-            {
-                return "<serialization-failed>";
-            }
+            return GetSerializationFallback(value);
         }
 
     }

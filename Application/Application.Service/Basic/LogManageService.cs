@@ -14,7 +14,7 @@ public class LogManageService(LogQueryService logQuery) : ILogManageService
     /// <summary>
     /// 获取日志列表
     /// </summary>
-    public async Task<PageListDto<LogDto>> GetLogListAsync(LogPageRequestDto request)
+    public async Task<PageListDto<LogDto>> GetLogListAsync(LogPageRequestDto request, CancellationToken cancellationToken = default)
     {
 
         var result = await logQuery.QueryAsync(new LogQueryRequest
@@ -27,7 +27,7 @@ public class LogManageService(LogQueryService logQuery) : ILogManageService
             EndTime = request.EndTime,
             Skip = request.Skip(),
             Take = request.PageSize
-        });
+        }, cancellationToken);
         return new PageListDto<LogDto>
         {
             Total = result.Total,

@@ -248,10 +248,11 @@ public class AuthorizeService(DatabaseContext db, IDistributedCache distributedC
             SignName = "",
             Phone = phone,
             TemplateCode = "",
-            TemplateParams = new() { ["code"] = code }
+            TemplateParams = new() { ["code"] = code },
+            VerifyCodeExpiresAt = DateTimeOffset.UtcNow.Add(validity)
         };
 
-        await distributedCache.SetStringAsync(key, code, new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = validity });
+        await distributedCache.SetStringAsync(key, code, new DistributedCacheEntryOptions { AbsoluteExpiration = sendSMS.VerifyCodeExpiresAt });
         try
         {
             await queueTaskService.CreateSingleAsync("MessageTask.SendSMS", sendSMS);
@@ -274,6 +275,23 @@ public class AuthorizeService(DatabaseContext db, IDistributedCache distributedC
         }
 
         return true;
+
+    }
+
+
+    /// <summary>
+    /// 核对当前验证码，并在缓存读取结束后再次检查发送期限
+    /// </summary>
+    public async Task<bool> CanSendSMSVerifyCodeAsync(SendSMSDto sms)
+    {
+
+        if (sms.IsVerifyCodeExpired(DateTimeOffset.UtcNow) || !sms.TemplateParams.TryGetValue("code", out var queuedCode))
+        {
+            return false;
+        }
+
+        var currentCode = await distributedCache.GetStringAsync("VerifyPhone_" + sms.Phone);
+        return !string.IsNullOrEmpty(currentCode) && currentCode == queuedCode && !sms.IsVerifyCodeExpired(DateTimeOffset.UtcNow);
 
     }
 

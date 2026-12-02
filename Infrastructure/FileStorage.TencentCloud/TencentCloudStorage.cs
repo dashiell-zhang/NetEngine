@@ -57,10 +57,15 @@ public class TencentCloudStorage : IFileStorage
 
         TransferManager transferManager = new(cosXml, transferConfig);
 
-        string localDir = localPath[..(localPath.LastIndexOf('/') + 1)];
-        Directory.CreateDirectory(localDir);
+        string fullPath = Path.GetFullPath(localPath);
+        string localFileName = Path.GetFileName(fullPath);
+        if (localFileName.Length == 0 || Directory.Exists(fullPath))
+        {
+            throw new ArgumentException("下载目标必须包含文件名", nameof(localPath));
+        }
 
-        string localFileName = localPath[(localPath.LastIndexOf('/') + 1)..];
+        string localDir = Path.GetDirectoryName(fullPath)!;
+        Directory.CreateDirectory(localDir);
 
         COSXMLDownloadTask downloadTask = new(storageSetting.BucketName, remotePath, localDir, localFileName);
 

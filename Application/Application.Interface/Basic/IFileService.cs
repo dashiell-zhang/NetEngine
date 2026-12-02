@@ -13,6 +13,11 @@ public interface IFileService
     /// </summary>
     Task<FileInfoDto?> GetFileAsync(long fileId);
 
+    /// <summary>
+    /// 解析文件响应所需的本地路径。公开云文件的临时副本在当前服务作用域释放时清理。
+    /// </summary>
+    Task<(string Name, string StoragePath, string PhysicalPath)?> GetReadableFileAsync(long fileId, string rootPath, CancellationToken cancellationToken = default);
+
 
     /// <summary>
     /// 文件上传

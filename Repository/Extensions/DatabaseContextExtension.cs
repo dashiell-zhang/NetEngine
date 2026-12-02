@@ -1,6 +1,7 @@
 using IdentifierGenerator;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 using Repository.Database;
 using System.Data;
 using System.Data.Common;
@@ -20,36 +21,20 @@ public static class DatabaseContextExtension
     /// <returns></returns>
     public static async Task<DataTable> SelectFromSqlAsync(this DatabaseContext db, string sql, Dictionary<string, object>? parameters = default, CancellationToken cancellationToken = default)
     {
-        DbConnection connection = db.Database.GetDbConnection();
-
-        await connection.OpenAsync(cancellationToken);
-
-        await using var command = connection.CreateCommand();
-
-        command.CommandTimeout = 600;
-
-        command.CommandText = sql;
-
-        if (parameters != default)
+        await db.Database.OpenConnectionAsync(cancellationToken);
+        try
         {
-            foreach (var item in parameters)
-            {
-                var parameter = command.CreateParameter();
-                parameter.ParameterName = item.Key;
-                parameter.Value = item.Value;
-
-                command.Parameters.Add(parameter);
-            }
+            await using var command = db.Database.GetDbConnection().CreateCommand();
+            ConfigureCommand(db, command, sql, parameters);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            DataTable dataTable = new();
+            dataTable.Load(reader);
+            return dataTable;
         }
-
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-
-        DataTable dataTable = new();
-        dataTable.Load(reader);
-
-        await connection.CloseAsync();
-
-        return dataTable;
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
     }
 
 
@@ -63,31 +48,40 @@ public static class DatabaseContextExtension
     /// <returns></returns>
     public static async Task ExecuteSqlAsync(this DatabaseContext db, string sql, Dictionary<string, object>? parameters = default, CancellationToken cancellationToken = default)
     {
-        DbConnection connection = db.Database.GetDbConnection();
+        await db.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            await using var command = db.Database.GetDbConnection().CreateCommand();
+            ConfigureCommand(db, command, sql, parameters);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+    }
 
-        await connection.OpenAsync(cancellationToken);
 
-        await using var command = connection.CreateCommand();
+    /// <summary>
+    /// 为自定义 SQL 设置当前事务、超时与参数
+    /// </summary>
+    private static void ConfigureCommand(DatabaseContext db, DbCommand command, string sql, Dictionary<string, object>? parameters)
+    {
 
+        command.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
         command.CommandTimeout = 600;
-
         command.CommandText = sql;
-
-        if (parameters != default)
+        if (parameters != null)
         {
             foreach (var item in parameters)
             {
                 var parameter = command.CreateParameter();
                 parameter.ParameterName = item.Key;
                 parameter.Value = item.Value;
-
                 command.Parameters.Add(parameter);
             }
         }
 
-        await command.ExecuteNonQueryAsync(cancellationToken);
-
-        await connection.CloseAsync();
     }
 
 

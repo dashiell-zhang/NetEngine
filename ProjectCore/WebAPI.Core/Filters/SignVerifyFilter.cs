@@ -25,7 +25,7 @@ public class SignVerifyFilter : Attribute, IActionFilter
     {
 
 #if !DEBUG
-        var filter = (SignVerifyFilter)context.Filters.Where(t => t.ToString() == typeof(SignVerifyFilter).Assembly.GetName().Name + ".Filters.SignVerifyFilter").ToList().LastOrDefault()!;
+        var filter = context.Filters.OfType<SignVerifyFilter>().Last();
 
         if (!filter.IsSkip)
         {

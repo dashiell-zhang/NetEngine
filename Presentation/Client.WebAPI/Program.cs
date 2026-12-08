@@ -11,7 +11,6 @@ using EventBus;
 using EventBus.Database;
 using EventBus.Redis;
 using IdentifierGenerator;
-using LLM;
 using Logger.Database;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
@@ -67,9 +66,6 @@ public class Program
         builder.Services.BatchRegisterServices();
         builder.Services.BatchRegisterBackgroundServices();
         builder.Services.AddPartitionMaintenance<DatabaseContext>(builder.Configuration["DatabaseIdentity:Business"] ?? "NetEngine.Business");
-
-
-        builder.Services.AddLlmClientFactory();
 
         //注册Id生成器
         builder.Services.AddRedisLock("NetEngine.Log", options =>

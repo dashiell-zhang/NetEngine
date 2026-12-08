@@ -16,6 +16,12 @@ public class PermissionService(IAuthorizeService authorizeService) : IPermission
 {
 
     /// <summary>
+    /// 当前宿主用于功能权限匹配的模块名
+    /// </summary>
+    private static readonly string moduleName = typeof(Program).Assembly.GetName().Name!;
+
+
+    /// <summary>
     /// 校验当前管理端请求的功能权限
     /// </summary>
     /// <param name="authorizationHandlerContext">授权处理上下文</param>
@@ -39,15 +45,13 @@ public class PermissionService(IAuthorizeService authorizeService) : IPermission
                     httpContext.Response.Headers.Append("Access-Control-Expose-Headers", "NewToken");
                 }
 
-                var module = typeof(Program).Assembly.GetName().Name!;
-
                 Endpoint endpoint = httpContext.GetEndpoint()!;
 
                 ControllerActionDescriptor actionDescriptor = endpoint.Metadata.GetMetadata<ControllerActionDescriptor>()!;
 
                 var route = actionDescriptor.AttributeRouteInfo?.Template!;
 
-                var checkResult = await authorizeService.CheckFunctionAuthorizeAsync(actorUserId, module, route);
+                var checkResult = await authorizeService.CheckFunctionAuthorizeAsync(actorUserId, moduleName, route);
 
                 return checkResult;
             }

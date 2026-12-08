@@ -49,7 +49,7 @@ public class UserController(IUserService userService) : ControllerBase
 }
 ```
 
-构造函数注入和 `[FromServices]` 参数均使用应用接口。宿主继续引用实现类库并调用 `BatchRegisterServices()` 完成接口注册；HTTP 公共能力、健康检查和源码生成器演示服务按各自的宿主职责组织。完整依赖边界见 [架构与项目边界](Architecture.md#application)
+构造函数注入和 `[FromServices]` 参数均使用应用接口。宿主继续引用实现类库并调用 `BatchRegisterServices()` 完成接口注册。HTTP 公共能力和健康检查按各自的宿主职责组织。完整依赖边界见 [架构与项目边界](Architecture.md#application)
 
 ## 支付接入
 

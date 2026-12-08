@@ -93,12 +93,12 @@ ProjectCore 负责多个宿主共同需要的运行能力，不承载具体业�
 
 | 宿主 | 类型 | 主要应用层引用 |
 |---|---|---|
-| `Client.WebAPI` | 对外 Web API | `Application.Interface`、`Application.Service`、`Application.Service.LLM`、`Application.Service.Payment` |
+| `Client.WebAPI` | 对外 Web API | `Application.Interface`、`Application.Service`、`Application.Service.Payment` |
 | `Admin.WebAPI` | 管理端 Web API | `Application.Interface`、`Application.Service`、`Application.Service.LLM` |
 | `Admin.App` | Blazor WebAssembly | `Application.Model` |
 | `TaskService` | Worker Service | `Application.Interface`、`Application.Service`、`Application.Service.SMS` |
 
-`TaskService` 不引用 `Application.Service.LLM`；`Admin.WebAPI` 和 `TaskService` 不引用 `Application.Service.Payment`。宿主只引用实际需要的应用类库，可以避免源码生成注册时把无关服务及其基础设施依赖带入当前宿主
+宿主按需引用应用类库。`Admin.WebAPI` 引用 `Application.Service.LLM` 提供模型管理和调用能力，`Client.WebAPI` 引用 `Application.Service.Payment` 提供支付能力
 
 ## 服务注册与项目引用
 

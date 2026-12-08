@@ -43,7 +43,7 @@ builder.Services.AddLlmClientFactory();
 
 `ILlmInvokeService` 不读取当前 HTTP 用户上下文。调用方通过第一个参数显式传入 `long? actorUserId`：认证调用传真实用户 ID，匿名或系统调用传 `null`
 
-当前 `Admin.WebAPI` 和 `Client.WebAPI` 已完成上述引用和注册。`TaskService` 没有引用 `Application.Service.LLM`，因此不会自动注册 LLM 应用服务；如果任务需要调用 LLM，应先评估宿主边界，再显式增加项目引用和基础服务注册
+模板中仅 `Admin.WebAPI` 已接入 LLM。`Client.WebAPI` 或 `TaskService` 需要调用 LLM 时，按上述步骤为对应宿主添加项目引用和服务注册
 
 ## 第一次配置
 

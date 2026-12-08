@@ -20,7 +20,6 @@ using Repository;
 using Repository.Core.Partitioning;
 using StackExchange.Redis;
 using WebAPI.Core.Extensions;
-using Admin.WebAPI.Libraries;
 
 namespace Admin.WebAPI;
 /// <summary>
@@ -55,7 +54,6 @@ public class Program
 
 
         builder.AddCommonServices();
-        builder.Services.Configure<Microsoft.AspNetCore.Mvc.JsonOptions>(EditSiteRequest.ConfigureJson);
         builder.Services.AddHealthChecks()
             .AddCheck<DatabaseHealthCheck<DatabaseContext>>("Business.Write")
             .AddCheck<DatabaseHealthCheck<ReadDatabaseContext>>("Business.Read")

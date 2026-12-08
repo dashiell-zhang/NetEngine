@@ -11,6 +11,7 @@ namespace Application.Service.Site;
 /// <summary>
 /// 提供站点信息查询与编辑能力
 /// </summary>
+[AutoProxy]
 [RegisterService(typeof(ISiteService), Lifetime = ServiceLifetime.Scoped)]
 public class SiteService(DatabaseContext db, IdService idService) : ISiteService
 {
@@ -47,11 +48,12 @@ public class SiteService(DatabaseContext db, IdService idService) : ISiteService
 
 
     /// <summary>
-    /// 统一保存本次提交的站点信息
+    /// 串行保存完整的站点信息
     /// </summary>
     /// <param name="editSite"></param>
     /// <returns></returns>
-    public async Task<bool> EditSiteAsync(SiteDto editSite)
+    [ConcurrencyLimit]
+    public virtual async Task<bool> EditSiteAsync(SiteDto editSite)
     {
 
         await SetSiteInfoAsync("WebUrl", editSite.WebUrl);
@@ -75,15 +77,11 @@ public class SiteService(DatabaseContext db, IdService idService) : ISiteService
     /// 在当前上下文中准备单项站点配置的变更
     /// </summary>
     /// <param name="key">站点配置键</param>
-    /// <param name="value">待保存的值，为 null 时跳过该项</param>
+    /// <param name="value">待保存的值，为 null 时写入空字符串</param>
     private async Task SetSiteInfoAsync(string key, string? value)
     {
 
-        if (value == null)
-        {
-            return;
-        }
-
+        value ??= string.Empty;
         var appSetting = await db.AppSetting.FirstOrDefaultAsync(t => t.Module == "Site" && t.Key == key);
 
         if (appSetting == null)

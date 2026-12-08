@@ -9,7 +9,7 @@
 
 
 	<ItemGroup>
-		<PackageReference Include="AlibabaCloud.SDK.Dysmsapi20170525" Version="4.4.0" />
+		<PackageReference Include="AlibabaCloud.SDK.Dysmsapi20170525" Version="5.1.0" />
 	</ItemGroup>
 
 

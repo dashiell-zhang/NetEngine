@@ -95,7 +95,7 @@
         </Tabs>
 
         <div class="site-setting-page__footer">
-            <Button Class="site-setting-page__save-button admin-page-button admin-page-button--primary" Type="@ButtonType.Primary" Loading="@saveLoading" OnClick="SaveSiteAsync">保存更改</Button>
+            <Button Class="site-setting-page__save-button admin-page-button admin-page-button--primary" Type="@ButtonType.Primary" Disabled="@(!siteLoaded)" Loading="@saveLoading" OnClick="SaveSiteAsync">保存更改</Button>
         </div>
     </Card>
 </div>
@@ -108,10 +108,11 @@
     /// </summary>
     SiteDto editSite = new();
 
+
     /// <summary>
-    /// 页面上次加载或成功提交的站点字段值
+    /// 站点信息已加载，可以提交完整表单
     /// </summary>
-    Dictionary<string, string> savedFields = [];
+    bool siteLoaded;
 
 
     /// <summary>
@@ -137,7 +138,7 @@
             if (retData != null)
             {
                 editSite = retData;
-                savedFields = GetSiteFields(editSite);
+                siteLoaded = true;
             }
         }
         catch (OperationCanceledException)
@@ -152,41 +153,22 @@
 
 
     /// <summary>
-    /// 按请求字段名记录当前表单值，空输入用于清除原值
-    /// </summary>
-    static Dictionary<string, string> GetSiteFields(SiteDto site)
-    {
-        var fields = System.Text.Json.JsonSerializer.SerializeToElement(site, JsonHelper.SerializeOpts);
-        return fields.EnumerateObject().ToDictionary(field => field.Name, field => field.Value.GetString() ?? string.Empty);
-    }
-
-
-    /// <summary>
-    /// 仅提交本页修改的字段，保存期间新输入的内容留待下次提交
+    /// 保存完整的站点设置
     /// </summary>
     async Task SaveSiteAsync()
     {
 
-        if (saveLoading)
+        if (!siteLoaded || saveLoading)
         {
-            return;
-        }
-
-        var submittedFields = GetSiteFields(editSite);
-        var changes = submittedFields.Where(field => field.Value != savedFields.GetValueOrDefault(field.Key, string.Empty)).ToDictionary();
-        if (changes.Count == 0)
-        {
-            Message.Success("保存成功");
             return;
         }
 
         saveLoading = true;
         try
         {
-            using var httpResponse = await Http.PostAsJsonAsync("Site/EditSite", changes, JsonHelper.SerializeOpts);
+            using var httpResponse = await Http.PostAsJsonAsync("Site/EditSite", editSite, JsonHelper.SerializeOpts);
             if (httpResponse.IsSuccessStatusCode)
             {
-                savedFields = submittedFields;
                 Message.Success("保存成功");
             }
             else if ((int)httpResponse.StatusCode != 400)

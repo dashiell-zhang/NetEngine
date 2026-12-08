@@ -60,44 +60,51 @@ public partial class DataHelper
 
 
     /// <summary>
-    /// 将datatable 转换成 实体List(加入实体DisplayName表头匹配 )
+    /// 按属性名优先、显示名次之的顺序匹配表头，将数据行转换为实体列表
     /// </summary>
     /// <typeparam name="T"></typeparam>
     /// <param name="table"></param>
     /// <returns></returns>
     public static List<T> DataTableToListDisplayName<T>(DataTable table) where T : class, new()
     {
+
         if (table.Rows.Count == 0)
         {
             return [];
         }
-        else
+
+        var modelType = typeof(T);
+        var propertiesByDisplayName = new Dictionary<string, PropertyInfo>(StringComparer.Ordinal);
+        foreach (var property in modelType.GetProperties(BindingFlags.Instance | BindingFlags.Public))
         {
-
-            List<T> list = [];
-
-            foreach (DataRow dr in table.Rows)
-            {
-                T model = Activator.CreateInstance<T>();
-
-                foreach (DataColumn dc in dr.Table.Columns)
-                {
-                    var properties = model.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public).ToList();
-
-                    var displayNamePI = properties.Where(p => p.CustomAttributes.Where(t => t.AttributeType.Name == "DisplayNameAttribute").Select(t => t.ConstructorArguments.Select(v => v.Value?.ToString()).FirstOrDefault()).FirstOrDefault() == dc.ColumnName).FirstOrDefault();
-
-                    PropertyInfo? pi = model.GetType().GetProperty(dc.ColumnName) ?? displayNamePI;
-
-                    if (pi != null && pi.CanWrite && !dr.IsNull(dc))
-                    {
-                        SetPropertyValue(model, pi, dr, dc);
-                    }
-                }
-
-                list.Add(model);
-            }
-            return list;
+            propertiesByDisplayName.TryAdd(PropertyHelper.GetColumnDisplayName(property), property);
         }
+
+        var mappedColumns = new List<(DataColumn Column, PropertyInfo Property)>(table.Columns.Count);
+        foreach (DataColumn column in table.Columns)
+        {
+            var property = modelType.GetProperty(column.ColumnName) ?? propertiesByDisplayName.GetValueOrDefault(column.ColumnName);
+            if (property is { CanWrite: true })
+            {
+                mappedColumns.Add((column, property));
+            }
+        }
+
+        var list = new List<T>(table.Rows.Count);
+        foreach (DataRow row in table.Rows)
+        {
+            var model = new T();
+            foreach (var (column, property) in mappedColumns)
+            {
+                if (!row.IsNull(column))
+                {
+                    SetPropertyValue(model, property, row, column);
+                }
+            }
+            list.Add(model);
+        }
+
+        return list;
 
     }
 

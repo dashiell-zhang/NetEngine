@@ -502,82 +502,77 @@ public partial class DataHelper
 
 
     /// <summary>
-    /// 将 List 数据转换为指定模板 Excel 文件流
+    /// 按模板列顺序导出 Excel，字段支持按实际对象类型读取嵌套属性
     /// </summary>
     public static byte[] ListToExcel<T>(List<T> list, ExcelTemplate excelTemplate) where T : notnull, new()
     {
+
         using XSSFWorkbook book = new();
         ISheet sheet = book.CreateSheet("Sheet1");
-
-        // 添加表头
         IRow headerRow = sheet.CreateRow(0);
+        var columnReaders = new List<Func<T, object?>>(excelTemplate.ColumnList.Count);
+        var propertiesByType = new Dictionary<Type, Dictionary<string, PropertyInfo>>();
 
         for (int columnIndex = 0; columnIndex < excelTemplate.ColumnList.Count; columnIndex++)
         {
-            var columnProperty = excelTemplate.ColumnList[columnIndex];
+            var column = excelTemplate.ColumnList[columnIndex];
+            headerRow.CreateCell(columnIndex).SetCellValue(column.Title);
+            if (list.Count == 0) continue;
 
-            headerRow.CreateCell(columnIndex).SetCellValue(columnProperty.Title);
+            var field = column.Field;
+            if (field.Contains('.'))
+            {
+                var path = field.Split('.');
+                columnReaders.Add(item =>
+                {
+                    object? value = item;
+                    foreach (var segment in path)
+                    {
+                        if (value == null) return null;
+                        var property = FindProperty(value.GetType(), segment) ?? throw new Exception(field + "字段不存在");
+                        value = property.GetValue(value);
+                    }
+                    return value;
+                });
+            }
+            else
+            {
+                var property = FindProperty(typeof(T), field);
+                columnReaders.Add(item => (property ?? throw new Exception(field + "字段不存在")).GetValue(item));
+            }
         }
 
-        // 添加数据
         int rowIndex = 1;
         foreach (var item in list)
         {
-            IRow dataRow = sheet.CreateRow(rowIndex);
-            int cellIndex = 0;
-            foreach (var column in excelTemplate.ColumnList)
+            IRow dataRow = sheet.CreateRow(rowIndex++);
+            for (int cellIndex = 0; cellIndex < columnReaders.Count; cellIndex++)
             {
-                if (column.Field.Contains('.'))
-                {
-                    string[] fieldList = column.Field.Split('.');
-                    object? propertyValue = item;
-
-                    foreach (string field in fieldList)
-                    {
-                        if (propertyValue == null)
-                        {
-                            break;
-                        }
-
-                        var property = propertyValue?.GetType().GetProperties()
-                      .FirstOrDefault(p => p.Name.Equals(field, StringComparison.OrdinalIgnoreCase));
-
-                        if (property != null)
-                        {
-                            propertyValue = property.GetValue(propertyValue);
-                        }
-                        else
-                        {
-                            throw new Exception(column.Field + "字段不存在");
-                        }
-                    }
-
-                    ToExcelSetValue(dataRow, cellIndex, propertyValue);
-                }
-                else
-                {
-                    var property = typeof(T).GetProperties()
-                   .FirstOrDefault(p => p.Name.Equals(column.Field, StringComparison.OrdinalIgnoreCase));
-
-                    if (property != null)
-                    {
-                        var propertyValue = property.GetValue(item);
-
-                        ToExcelSetValue(dataRow, cellIndex, propertyValue);
-                    }
-                    else
-                    {
-                        throw new Exception(column.Field + "字段不存在");
-                    }
-                }
-                cellIndex++;
+                ToExcelSetValue(dataRow, cellIndex, columnReaders[cellIndex](item));
             }
-            rowIndex++;
         }
 
         using MemoryStream ms = new();
         book.Write(ms);
         return ms.ToArray();
+
+
+        // 每种类型只枚举一次公开属性，忽略大小写重名时取首个属性
+        PropertyInfo? FindProperty(Type type, string name)
+        {
+
+            if (!propertiesByType.TryGetValue(type, out var properties))
+            {
+                properties = new Dictionary<string, PropertyInfo>(StringComparer.OrdinalIgnoreCase);
+                foreach (var property in type.GetProperties())
+                {
+                    properties.TryAdd(property.Name, property);
+                }
+                propertiesByType.Add(type, properties);
+            }
+            return properties.GetValueOrDefault(name);
+
+        }
 
     }
 

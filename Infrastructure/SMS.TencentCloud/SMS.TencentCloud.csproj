@@ -9,7 +9,7 @@
 
 
 	<ItemGroup>
-		<PackageReference Include="TencentCloudSDK" Version="3.0.1550" />
+		<PackageReference Include="TencentCloudSDK" Version="3.0.1551" />
 	</ItemGroup>
 
 

@@ -13,10 +13,12 @@
 
 	<ItemGroup>
 		<PackageReference Include="AntDesign" Version="1.6.3-dotnet11.rc3" />
-		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="11.0.0" />
-		<PackageReference Include="Microsoft.AspNetCore.Components.Gateway" Version="11.0.0" PrivateAssets="all" />
-		<PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="11.0.0" />
+		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="11.0.1" />
+		<PackageReference Include="Microsoft.AspNetCore.Components.Gateway" Version="11.0.1" PrivateAssets="all" />
+		<PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="11.0.1" />
 		<PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
+		<!-- 修复 Microsoft.IdentityModel.Tokens 传递依赖中的 GHSA-jhxf-6qff-p2jg -->
+		<PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
 		<PackageReference Include="SkiaSharp.Views.Blazor" Version="4.159.0" />
 	</ItemGroup>
 

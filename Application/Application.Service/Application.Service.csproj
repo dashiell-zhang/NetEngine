@@ -9,8 +9,10 @@
 
 
 	<ItemGroup>
-		<PackageReference Include="Microsoft.AspNetCore.Cryptography.KeyDerivation" Version="11.0.0" />
+		<PackageReference Include="Microsoft.AspNetCore.Cryptography.KeyDerivation" Version="11.0.1" />
 		<PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
+		<!-- 修复 Microsoft.IdentityModel.Tokens 传递依赖中的 GHSA-jhxf-6qff-p2jg -->
+		<PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
 	</ItemGroup>
 
 	<ItemGroup>

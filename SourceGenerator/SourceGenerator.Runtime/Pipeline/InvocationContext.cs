@@ -47,9 +47,9 @@ public sealed class InvocationContext
 
 
     /// <summary>
-    /// 当前调用的追踪标识
+    /// 单次代理调用的独立标识，与分布式链路 ID 分开
     /// </summary>
-    public required Guid TraceId { get; init; }
+    public required Guid InvocationId { get; init; }
 
 
     /// <summary>

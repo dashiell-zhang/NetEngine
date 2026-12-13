@@ -1,6 +1,10 @@
 # 部署配置生成器
 
-`Deployment` 项目用于根据一份统一配置生成以下部署文件：
+**解决什么问题**　同一个环境的域名、端口和部署目录会出现在 Nginx、systemd 和流水线配置中。`Deployment` 从一份配置生成这些文件，减少逐个修改时漏改地址或端口的风险。
+
+**场景示例**　准备一套测试环境时，管理页面和 API 都需要使用测试域名。先在 `deploysettings.json` 中填写域名、证书路径和监听端口，再生成文件，核对 Nginx 转发地址与对应服务的监听端口是否一致。
+
+生成器输出以下文件。
 
 - Nginx 主配置参考文件
 - Admin.App、Admin.WebAPI、Client.WebAPI 的 Nginx 配置
@@ -10,6 +14,8 @@
 - Admin.App、Admin.WebAPI、Client.WebAPI、TaskService 的云效流水线 YAML
 
 生成器只负责生成文件，不会连接服务器、复制文件、安装服务或执行部署命令
+
+[OpenTelemetry](Observability.md#配置参考) 默认关闭。启用时在各服务端宿主的配置中填写 `OpenTelemetry:ServiceName` 和 `OpenTelemetry:Otlp:Endpoint`。接收端要求认证时，通过部署环境注入请求头。跨进程追踪所需的[附表](RepositoryTool.md#追踪附表)由对应数据库的迁移入口管理。
 
 ## 快速使用
 
@@ -48,6 +54,12 @@ Deployment/
 │  ├─ nginx/
 │  ├─ service/
 │  └─ yunxiao/
+├─ Observability/
+│  ├─ compose.yaml
+│  ├─ collector.yaml
+│  ├─ clickhouse.xml
+│  ├─ histogram.xml
+│  └─ keeper.xml
 ├─ Templates/
 │  ├─ nginx/
 │  ├─ service/
@@ -59,6 +71,7 @@ Deployment/
 ```
 
 - `deploysettings.json`：需要维护的部署参数
+- `Observability` 供 [SigNoz Community 本地部署](SigNoz.md) 使用，独立于生成器，不写入 `Generated`
 - `Templates`：生成文件使用的模板
 - `Generated`：最终生成结果
 

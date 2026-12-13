@@ -1,6 +1,8 @@
 # NetEngine
 
-基于 .NET 11 的分层解决方案，包含 Web API、Blazor WebAssembly 管理端、任务调度、EF Core、源码生成器以及常用基础设施能力
+**解决什么问题**　搭建一套同时面向用户和管理员的系统时，两端常常要共用业务规则，还要处理数据存储和后台任务。NetEngine 提供基于 .NET 11 的分层项目模板，包含 Web API、Blazor WebAssembly 管理端、EF Core、任务调度、源码生成器和常用基础设施。
+
+**场景示例**　用户申请短信验证码时，[客户端 API 的授权服务](Application/Application.Service/AuthorizeService.cs)校验请求，将短信任务写入队列后就可以返回。[后台任务](Presentation/TaskService/Tasks/MessageTask.cs)随后检查验证码是否仍然有效，再决定是否调用短信平台。
 
 设计目标：
 
@@ -15,6 +17,7 @@
 - 基于雪花 ID、固定 UTC+8 周期的 PostgreSQL RANGE 分区表迁移与自动维护
 - Redis 分布式锁与内存锁
 - 文件存储、短信、数据库日志与本地文件日志
+- 可选的 OpenTelemetry 链路追踪、指标监控和日志采集，默认关闭
 - 队列任务与定时任务调度
 - 跨进程事件广播，用于多实例缓存失效、配置重载与本地状态刷新
 - OpenAI Chat Completions、Responses、Anthropic Messages 对话调用及 Jev（System One）结构化决策，见 [LLM 调用](Docs/LLM.md)
@@ -182,6 +185,8 @@ dotnet run --project Presentation/TaskService/TaskService.csproj --launch-profil
 | [数据库工具](Docs/RepositoryTool.md) | 默认配置、Visual Studio 迁移和 JSON 索引差异 |
 | [ID 生成器](Docs/IdentifierGenerator.md) | 共享 Redis 节点分配、租约续期与发号边界 |
 | [数据库读写分离](Docs/DatabaseReadWriteSeparation.md) | 读写上下文用法、读库连接配置、一致性和多读库方案 |
+| [OpenTelemetry](Docs/Observability.md) | 启用链路、指标和日志，接入业务方法、队列和广播追踪 |
+| [SigNoz Community](Docs/SigNoz.md) | 本地启动 OTLP 接收端、存储和观测面板 |
 | [数据库日志](Docs/DatabaseLogger.md) | 独立日志库、查询接入、按 Project 清理与文件恢复 |
 | [本地文件日志](Docs/LocalFileLogger.md) | 文件日志接入、缓冲、恢复与清理 |
 | [PostgreSQL 分区表](Docs/PostgreSqlPartitionTable.md) | 实体注解、UTC+8 周期单位、Migration 建表与子分区维护 |
@@ -198,16 +203,16 @@ dotnet run --project Presentation/TaskService/TaskService.csproj --launch-profil
 | 目录 | 职责 |
 |---|---|
 | `Application` | 应用层接口、DTO、请求与返回模型、通用及宿主特化应用服务 |
-| `Repository` | 当前业务实体、上下文及本地 QueueTask、TaskSetting 映射 |
+| `Repository` | 当前业务实体、上下文及本地 QueueTask、QueueTaskTrace、TaskSetting 映射 |
 | `Infrastructure/Repository.Core` | 共用 PostgreSQL/EF 机制、基础实体与分区能力 |
 | `Infrastructure/QueueTask.Database` | 可绑定业务上下文的队列、任务配置与管理存储 |
 | `Repository.Tool` | EF Core 迁移与数据库工具宿主 |
-| `Infrastructure` | 缓存、锁、文件、短信、日志、LLM、ID 生成等基础设施实现 |
+| `Infrastructure` | 缓存、锁、文件、短信、日志、可观测性、LLM、ID 生成等基础设施实现 |
 | `ProjectCore` | WebAPI 与 TaskService 宿主共用能力 |
 | `Presentation` | Client API、Admin API、Blazor 管理端与任务宿主 |
 | `SourceGenerator` | 编译期源码生成器及生成代码运行时支持 |
 | `InitData` | 管理员、角色、权限等初始化数据文件 |
-| `Deployment` | 部署配置生成器、模板、输入配置与生成产物 |
+| `Deployment` | 部署配置生成器、模板、输入配置、生成产物和独立的本地观测环境 |
 | `Docs` | 公共能力和工具的详细使用文档 |
 
 WebAPI 与任务宿主通过 `Application.Interface` 调用应用服务，契约模型位于 `Application.Model`，实现类负责访问 `Repository / Infrastructure`；宿主引用实现项目完成服务注册，公共宿主能力位于 `ProjectCore`。详细职责、宿主引用关系和拆分原则见 [架构与项目边界](Docs/Architecture.md)

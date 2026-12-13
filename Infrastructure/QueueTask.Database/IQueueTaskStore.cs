@@ -1,4 +1,5 @@
 using QueueTask.Database.Models;
+using System.Diagnostics;
 
 namespace QueueTask.Database;
 
@@ -30,6 +31,12 @@ public interface IQueueTaskStore
     /// 记录开始执行及次数并返回任务参数
     /// </summary>
     Task<Models.QueueTask?> StartExecutionAsync(long queueTaskId, string workerId, CancellationToken cancellationToken = default);
+
+
+    /// <summary>
+    /// 读取本次执行需要接续的原始入队来源
+    /// </summary>
+    Task<ActivityContext> GetTraceParentAsync(long queueTaskId, CancellationToken cancellationToken = default);
 
 
     /// <summary>

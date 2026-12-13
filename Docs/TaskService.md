@@ -1,6 +1,8 @@
 # TaskService 任务开发
 
-TaskService 是独立的 Worker Service 宿主，用于执行周期性定时任务和持久化队列任务
+**解决什么问题**　有些工作要按时间重复执行，有些工作要在用户提交请求后交给后台完成。`TaskService` 是独立的 Worker 宿主，分别用定时任务和持久化队列任务处理这两类需求。
+
+**场景示例**　每天凌晨生成一次销售日报，可以用[定时任务](#定时任务)按计划触发。运营人员临时申请补发某一天的日报时，可把日期作为参数写入[队列任务](#队列任务)。接口在入队成功后即可返回，由 Worker 领取任务并在失败时按规则重试。
 
 - 宿主与具体任务：`Presentation/TaskService`
 - 调度、队列和任务初始化能力：`ProjectCore/TaskService.Core`
@@ -22,7 +24,7 @@ Presentation/TaskService/appsettings.Development.json
 - `dbReadConnection`：只读连接；为空时回退到 `dbConnection`；宿主构建读取连接时会自动追加 `Options=-c default_transaction_read_only=on`
 - `redisConnection`：队列任务跨实例并发锁和其他 Redis 能力
 
-日志、事件和共享 ID 可配置独立连接，默认目标及跨模块共享关系见 [业务模块接入](DatabaseModules.md#redis-与共享资源)。QueueTask 与 TaskSetting 始终随所属业务模型迁移
+日志、事件和共享 ID 可配置独立连接，默认目标及跨模块共享关系见 [业务模块接入](DatabaseModules.md#redis-与共享资源)。QueueTask、QueueTaskTrace 和 TaskSetting 随所属业务模型迁移
 
 本地依赖、数据库迁移和初始化方式见根目录 [README](../README.md#快速开始)
 
@@ -275,6 +277,45 @@ PostgreSQL 分区维护由 Repository.Core 的显式后台服务负责，不属�
 队列消费可能因租约恢复、进程终止或外部故障发生再次执行，任务实现应尽量保持幂等。不要只依赖“正常情况下执行一次”来保证数据正确性
 
 Redis 并发锁失效时，已经开始的业务仍继续执行，数据库租约在可以续期时继续保持；并发锁不再续期，其他实例可能获得新的名额。因此 `Semaphore` 不保证锁失效期间仍严格限制全局并发，业务一致性需要幂等或数据库约束保障
+
+## 任务追踪与指标
+
+任务观测默认关闭。内置宿主按 [OpenTelemetry 配置](Observability.md#从本机开始) 启用后，框架在任务实际执行时记录节点，无需给任务方法添加 `[Trace]`。下列键均相对于 `OpenTelemetry`，由总开关及对应的 `Tracing:Enabled` 或 `Metrics:Enabled` 控制。
+
+| 配置项 | 作用 |
+|---|---|
+| `Tracing:QueueTask:Enabled` | 在生产端记录 `QueueTask.Enqueue`，在 Worker 记录 `QueueTask.Execute` |
+| `Tracing:QueueTask:PropagateContext` | 两端都开启时，通过业务库的 [QueueTaskTrace](RepositoryTool.md#追踪附表) 接续原链路。关闭后独立追踪，不访问附表 |
+| `Tracing:ScheduleTask:Enabled` | 每次实际调度创建独立的 `ScheduleTask.Execute` 根节点 |
+| `Metrics:QueueTask`、`Metrics:ScheduleTask` | 分别统计队列和定时任务，不依赖链路采样 |
+
+### 自定义 Worker 的注册顺序
+
+先注册模块队列，再注册执行器。`AddTaskWorker` 沿用首次注册的队列追踪设置，三个可选参数省略时均为 `false`。下例中的 `telemetry` 来自[宿主启动配置](Observability.md#新宿主接入)，`taskTypes` 是宿主选定的任务类型，完整示例见 [TaskService](../Presentation/TaskService/Program.cs)。
+
+```csharp
+services.AddQueueTaskDatabase<DatabaseContext>(
+    tracing: telemetry.TraceQueue,
+    propagateContext: telemetry.Tracing.QueueTask.PropagateContext);
+
+services.AddTaskWorker<DatabaseContext>(taskTypes,
+    traceScheduleTasks: telemetry.Enabled && telemetry.Tracing.Enabled && telemetry.Tracing.ScheduleTask.Enabled,
+    measureQueueTasks: telemetry.Enabled && telemetry.Metrics.Enabled && telemetry.Metrics.QueueTask,
+    measureScheduleTasks: telemetry.Enabled && telemetry.Metrics.Enabled && telemetry.Metrics.ScheduleTask);
+```
+
+### 追踪关系与保留期
+
+- 事务入队仍由调用方保存并提交。追踪记录与任务在同一事务中写入。可恢复的附表写入错误通过保存点隔离，连接中断或主事务失败仍按原规则处理。
+- 延迟执行、自动重试、手工重试和租约恢复都沿用原入队来源，每次尝试有独立的 `SpanId`。无法恢复有效上下文时，执行节点独立开始链路。
+- 子任务接续创建它的执行节点。最后一个子任务触发父任务回调时，回调入队接续父任务的原始入队节点，并通过 Span Link 关联实际触发者。
+- 任务仍可能执行、重试或等待子任务完成时，应保留对应的附表记录。自行物理清理历史任务时，请按同一批任务 ID 一并清理。
+
+### 查看任务指标
+
+`NetEngine.Tasks` 提供 `netengine.task.executions`（执行次数）、`netengine.task.duration`（耗时，秒）和 `netengine.task.retries`（本轮尝试次数大于 1 的执行次数）。手工重试会重置执行计数，之后的首次执行按本轮第一次统计。
+
+按 `netengine.task.name`（声明名）、`netengine.task.type`（`queue` 或 `schedule`）和 `netengine.task.result`（`success`、`error` 或 `canceled`）聚合。带参定时任务按模板名统计，不按配置实例编号拆分。
 
 ## 停机
 

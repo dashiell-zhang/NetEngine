@@ -1,4 +1,5 @@
 using System.Reflection;
+using TaskService.Core.Models;
 
 namespace TaskService.Core.QueueTask;
 public class QueueTaskBuilder

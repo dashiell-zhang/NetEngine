@@ -30,6 +30,12 @@ public sealed class EventBusDatabaseContext(DbContextOptions<EventBusDatabaseCon
 
 
     /// <summary>
+    /// 与消息使用同一主键的传播记录
+    /// </summary>
+    public DbSet<EventBusTrace> Traces => Set<EventBusTrace>();
+
+
+    /// <summary>
     /// 配置独立主键、无条件唯一约束、软删除及普通表 xmin
     /// </summary>
     protected override void OnModelCreating(ModelBuilder modelBuilder)

@@ -30,6 +30,12 @@ internal static class EventBusModelBuilderExtensions
         message.Property(t => t.Position).ValueGeneratedNever();
         message.Property(t => t.EventName).HasMaxLength(1024);
         message.HasIndex(t => new { t.Scope, t.CreateTime });
+
+        var trace = modelBuilder.Entity<EventBusTrace>();
+        trace.ToTable("EventBusTrace");
+        trace.HasKey(t => t.Id);
+        trace.Property(t => t.TraceParent).HasMaxLength(256).IsRequired();
+        trace.Property(t => t.TraceState).HasMaxLength(512);
         return modelBuilder;
 
     }

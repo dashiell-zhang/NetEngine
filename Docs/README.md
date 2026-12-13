@@ -1,6 +1,8 @@
 # NetEngine 使用文档
 
-这里集中维护仓库内公共能力和工具的详细用法。根目录 `README.md` 主要介绍项目结构、快速启动和文档入口，具体使用约定以本目录文档及实际代码为准
+**解决什么问题**　一个功能可能同时涉及接口、业务服务、数据库和后台任务。这里按开发目标列出对应文档，方便你从手头的问题找到需要修改的组件和接入步骤。首次运行项目可先看[快速开始](../README.md#快速开始)。
+
+**场景示例**　要实现“订单提交成功后发通知”，先看[如何让订单和通知任务一起提交](ArchitectureDiagrams.md#42-事务入队)，再看[如何编写队列消费者](TaskService.md#声明消费者)。如果还需要所有在线实例刷新缓存，继续看[事件广播](EventBus.md)。
 
 ## 文档导航
 
@@ -16,6 +18,8 @@
 | [数据库工具](RepositoryTool.md) | 生成迁移或索引差异时 | 连接配置、EF Core 迁移、交互式 JSON 索引检查 |
 | [ID 生成器](IdentifierGenerator.md) | 接入日志、事件、队列及多实例发号时 | 共享 Redis、节点占用、租约有效性与故障处理 |
 | [数据库读写分离](DatabaseReadWriteSeparation.md) | 迁移查询、配置读库或规划多个读副本时 | 读写上下文、连接配置、一致性边界和健康检查 |
+| [OpenTelemetry](Observability.md) | 接入可选的链路、指标与日志时 | 宿主开关、业务方法、任务与事件的上下文传播、敏感数据和 OTLP |
+| [SigNoz Community](SigNoz.md) | 在本机部署观测服务时 | Docker Compose、接收端口、存储、排障与许可核对 |
 | [数据库日志](DatabaseLogger.md) | 调整日志吞吐、内存预算或排查日志积压时 | 非阻塞入队、重要日志预留缓冲、文件恢复、入库与监控指标 |
 | [本地文件日志](LocalFileLogger.md) | 调整文件日志吞吐或排查写入与清理故障时 | 非阻塞入队、追加失败回退、尾部恢复、清理范围与监控指标 |
 | [PostgreSQL 分区表](PostgreSqlPartitionTable.md) | 为新实体声明雪花 ID 分区或维护后续子分区时 | 实体注解、UTC+8 周期单位、Migration SQL 和 Repository.Core 显式维护 |

@@ -9,6 +9,7 @@ using Common;
 using DistributedLock.Redis;
 using EventBus;
 using EventBus.Database;
+using EventBus.Models;
 using EventBus.Redis;
 using IdentifierGenerator;
 using Logger.Database;
@@ -47,11 +48,12 @@ public class Program
         builder.Host.UseWindowsService();
 
 
+        var telemetry = builder.AddWebObservability();
         var connectionString = builder.Configuration.GetConnectionString("dbConnection");
         // 启动时读取一次写库分区目录，池化上下文和工厂共用只读快照
         var partitionSnapshot = PartitionTableSnapshot.Load(connectionString!);
         builder.Services.AddPostgreSqlContext<DatabaseContext>(connectionString!, snapshot: partitionSnapshot, migrationHistoryTable: DatabaseContext.MigrationHistoryTable);
-        builder.Services.AddQueueTaskDatabase<DatabaseContext>();
+        builder.Services.AddQueueTaskDatabase<DatabaseContext>(tracing: telemetry.TraceQueue, propagateContext: telemetry.Tracing.QueueTask.PropagateContext);
         var readConnectionString = builder.Configuration.GetConnectionString("dbReadConnection");
         builder.Services.AddPostgreSqlContext<ReadDatabaseContext>(string.IsNullOrWhiteSpace(readConnectionString) ? connectionString! : readConnectionString, readOnly: true, snapshot: partitionSnapshot, migrationHistoryTable: DatabaseContext.MigrationHistoryTable);
 
@@ -63,7 +65,7 @@ public class Program
             .AddCheck<DatabaseHealthCheck<LogDatabaseContext>>("Log.Write")
             .AddCheck<CacheHealthCheck>("Business.Cache");
 
-        builder.Services.BatchRegisterServices();
+        builder.Services.BatchRegisterServices(traceBusinessMethods: telemetry.TraceMethods);
         builder.Services.BatchRegisterBackgroundServices();
         builder.Services.AddPartitionMaintenance<DatabaseContext>(builder.Configuration["DatabaseIdentity:Business"] ?? "NetEngine.Business");
 
@@ -109,6 +111,9 @@ public class Program
 
 
         // 注册各进程独立消费的广播事件，默认后端为 Redis Streams
+        if (telemetry.TraceEvents)
+            builder.Services.AddEventBusTracing(telemetry.Tracing.EventBus.PropagateContext);
+
         var eventBusSection = builder.Configuration.GetRequiredSection("EventBus");
         switch (eventBusSection.GetValue<EventBusProvider>("Provider"))
         {

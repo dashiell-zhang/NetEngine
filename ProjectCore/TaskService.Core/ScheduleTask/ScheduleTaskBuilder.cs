@@ -2,6 +2,7 @@ using global::QueueTask.Database.Models;
 using Common;
 using System.Reflection;
 using System.Collections.Concurrent;
+using TaskService.Core.Models;
 
 namespace TaskService.Core.ScheduleTask;
 /// <summary>
@@ -85,6 +86,7 @@ public class ScheduleTaskBuilder
                     AddInstance(taskName, new ScheduleTaskInfo
                     {
                         Name = taskName,
+                        TemplateName = name,
                         Cron = string.IsNullOrWhiteSpace(item.Cron) ? cron : item.Cron,
                         DefaultCron = cron,
                         Method = method,

@@ -1,4 +1,5 @@
 using EventBus.Database.Persistence;
+using EventBus.Models;
 using Npgsql;
 using Repository.Core.Extensions;
 using Microsoft.EntityFrameworkCore;

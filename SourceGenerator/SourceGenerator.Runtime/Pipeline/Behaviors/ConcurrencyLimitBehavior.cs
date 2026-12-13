@@ -54,7 +54,7 @@ public sealed class ConcurrencyLimitBehavior : IInvocationAsyncBehavior
                 if (handle is null)
                 {
                     if (ctx.Logger?.IsEnabled(LogLevel.Information) == true)
-                        ctx.Logger.LogInformation("ConcurrencyLimit blocked method={Method} traceId={TraceId}", ctx.Method, ctx.TraceId);
+                        ctx.Logger.LogInformation("ConcurrencyLimit blocked method={Method} invocationId={InvocationId}", ctx.Method, ctx.InvocationId);
 
                     throw new InvalidOperationException("请勿频繁操作");
                 }
@@ -64,10 +64,10 @@ public sealed class ConcurrencyLimitBehavior : IInvocationAsyncBehavior
                 handle = await lockSvc.LockAsync(key, expiry, semaphore, ctx.CancellationToken);
             }
 
-            leaseRenewer = new DistributedLockLeaseRenewer(lockSvc, handle, expiry, key, ctx.Method, ctx.TraceId, ctx.Logger);
+            leaseRenewer = new DistributedLockLeaseRenewer(lockSvc, handle, expiry, key, ctx.Method, ctx.InvocationId, ctx.Logger);
 
             if (ctx.Logger?.IsEnabled(LogLevel.Information) == true)
-                ctx.Logger.LogInformation("ConcurrencyLimit acquired method={Method} traceId={TraceId} semaphore={Semaphore} expirySeconds={ExpirySeconds}", ctx.Method, ctx.TraceId, semaphore, expiry.TotalSeconds);
+                ctx.Logger.LogInformation("ConcurrencyLimit acquired method={Method} invocationId={InvocationId} semaphore={Semaphore} expirySeconds={ExpirySeconds}", ctx.Method, ctx.InvocationId, semaphore, expiry.TotalSeconds);
 
             ctx.CancellationToken.ThrowIfCancellationRequested();
             return await next();
@@ -109,11 +109,11 @@ public sealed class ConcurrencyLimitBehavior : IInvocationAsyncBehavior
             if (releaseError is null)
             {
                 if (ctx.Logger?.IsEnabled(LogLevel.Information) == true)
-                    ctx.Logger.LogInformation("ConcurrencyLimit released method={Method} traceId={TraceId}", ctx.Method, ctx.TraceId);
+                    ctx.Logger.LogInformation("ConcurrencyLimit released method={Method} invocationId={InvocationId}", ctx.Method, ctx.InvocationId);
             }
             else if (ctx.Logger?.IsEnabled(LogLevel.Error) == true)
             {
-                ctx.Logger.LogError(releaseError, "ConcurrencyLimit release error method={Method} traceId={TraceId}", ctx.Method, ctx.TraceId);
+                ctx.Logger.LogError(releaseError, "ConcurrencyLimit release error method={Method} invocationId={InvocationId}", ctx.Method, ctx.InvocationId);
             }
         }
         catch (Exception)

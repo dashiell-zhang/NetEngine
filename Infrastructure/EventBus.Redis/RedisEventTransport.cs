@@ -1,3 +1,4 @@
+using EventBus.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using StackExchange.Redis;
@@ -15,6 +16,12 @@ public sealed class RedisEventTransport(IConnectionMultiplexer connection, IOpti
     /// 当前广播范围使用的事件流键
     /// </summary>
     private readonly RedisKey streamKey = $"eventbus:{options.Value.Scope}";
+
+
+    /// <summary>
+    /// 关闭时保留原始流字段和读取路径
+    /// </summary>
+    private readonly bool propagateContext = options.Value.PropagateContext;
 
 
     /// <summary>
@@ -39,9 +46,18 @@ public sealed class RedisEventTransport(IConnectionMultiplexer connection, IOpti
         cancellationToken.ThrowIfCancellationRequested();
         var eventId = new NameValueEntry("event-id", message.EventId.ToString("N"));
         var eventName = new NameValueEntry("event-name", message.EventName);
-        NameValueEntry[] fields = message.Payload is null
-            ? [eventId, eventName]
-            : [eventId, eventName, new NameValueEntry("payload", message.Payload)];
+        var traceParent = propagateContext ? message.TraceParent : null;
+        var traceState = traceParent is null ? null : message.TraceState;
+        var fields = new NameValueEntry[2 + (message.Payload is null ? 0 : 1) + (traceParent is null ? 0 : 1) + (traceState is null ? 0 : 1)];
+        fields[0] = eventId;
+        fields[1] = eventName;
+        int index = 2;
+        if (message.Payload is not null)
+            fields[index++] = new NameValueEntry("payload", message.Payload);
+        if (traceParent is not null)
+            fields[index++] = new NameValueEntry("traceparent", traceParent);
+        if (traceState is not null)
+            fields[index] = new NameValueEntry("tracestate", traceState);
         await connection.GetDatabase().StreamAddAsync(streamKey, fields).WaitAsync(cancellationToken);
 
     }
@@ -69,16 +85,48 @@ public sealed class RedisEventTransport(IConnectionMultiplexer connection, IOpti
         var id = entry.Id.ToString();
         try
         {
-            var fields = entry.Values.ToDictionary(t => t.Name.ToString(), t => t.Value.ToString());
-            var publishedAt = DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(id.AsSpan(0, id.IndexOf('-')), CultureInfo.InvariantCulture));
-            if (string.IsNullOrWhiteSpace(fields["event-name"]))
+            string? parent = null;
+            string? state = null;
+            bool duplicateParent = false;
+            bool duplicateState = false;
+            string? eventName = null;
+            string? eventId = null;
+            string? payload = null;
+            foreach (var field in entry.Values)
             {
-                throw new FormatException("广播事件名称不能为空");
+                switch (field.Name.ToString())
+                {
+                    case "traceparent" when propagateContext:
+                        duplicateParent |= parent is not null;
+                        parent = field.Value.ToString();
+                        break;
+                    case "tracestate" when propagateContext:
+                        duplicateState |= state is not null;
+                        state = field.Value.ToString();
+                        break;
+                    case "event-id" when eventId is null:
+                        eventId = field.Value.ToString();
+                        break;
+                    case "event-name" when eventName is null:
+                        eventName = field.Value.ToString();
+                        break;
+                    case "payload" when payload is null:
+                        payload = field.Value.ToString();
+                        break;
+                    case "event-id" or "event-name" or "payload":
+                        throw new FormatException("广播事件字段重复");
+                }
             }
 
-            return new EventRecord(id, publishedAt, new EventEnvelope(Guid.Parse(fields["event-id"]), fields["event-name"], fields.GetValueOrDefault("payload")));
+            var publishedAt = DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(id.AsSpan(0, id.IndexOf('-')), CultureInfo.InvariantCulture));
+            if (string.IsNullOrWhiteSpace(eventName) || !Guid.TryParse(eventId, out var messageId))
+            {
+                throw new FormatException("广播事件名称或编号无效");
+            }
+
+            return new EventRecord(id, publishedAt, EventEnvelope.Create(messageId, eventName, payload, duplicateParent ? null : parent, duplicateState ? null : state));
         }
-        catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentException or KeyNotFoundException)
+        catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentException)
         {
             logger.LogWarning(ex, "跳过格式无效的广播记录 StreamKey={StreamKey} Position={Position}", streamKey.ToString(), id);
             return new EventRecord(id, default, null);

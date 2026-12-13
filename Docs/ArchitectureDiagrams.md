@@ -1,8 +1,10 @@
 # NetEngine 框架架构设计图
 
-本文从分层、请求流程、数据归属、任务、共享基础设施和部署几个角度说明框架。图中的项目名称对应当前仓库；用户模块、订单模块是多业务场景示例，不代表已经存在第二套业务项目
+**解决什么问题**　要查清一次请求经过哪些组件、最终读写哪个数据库，可以从这里的分层图、调用图和数据流图逐步定位。每张图都标明箭头含义，方便区分项目引用和实际运行时的调用方向。
 
-图使用 Mermaid，可在支持 Mermaid 的 Markdown 预览器中查看。每张图单独标明箭头含义；项目依赖、运行时调用和数据流不能相互替代。完整职责约束见 [架构与项目边界](Architecture.md)
+**场景示例**　后台已保存任务配置，但某台 Worker 仍按旧时间运行。先看[任务流程图](#41-创建到执行的流程)，确认它从哪个库读取 `TaskSetting`，再看[广播图](#62-跨进程广播事件)，核对它与管理端是否使用同一个事件后端和 `Scope`。
+
+图中用户模块和订单模块用于说明多业务场景。可在支持 Mermaid 的 Markdown 预览器中查看这些图。各层的职责和依赖约束见[架构与项目边界](Architecture.md)。
 
 ## 1. 整体分层
 
@@ -29,8 +31,11 @@ flowchart TB
 
     Repo["Repository<br/>当前业务模型、上下文与任务表映射"]
     Queue["Infrastructure/QueueTask.Database<br/>队列与任务配置存储"]
+    Events["Infrastructure/EventBus<br/>事件广播"]
+    TraceCore["Infrastructure/Observability.Core<br/>消息追踪与 W3C 上下文传播"]
+    Telemetry["Infrastructure/Observability<br/>OpenTelemetry 注册与 OTLP 导出"]
     DbCore["Infrastructure/Repository.Core<br/>公共 EF / PostgreSQL 机制"]
-    Infra["其他 Infrastructure 组件<br/>日志、事件、锁、ID、文件、短信、LLM"]
+    Infra["其他 Infrastructure 组件<br/>日志、锁、ID、文件、短信、LLM"]
 
     AdminUI --> Models
     APIs --> WebCore
@@ -48,9 +53,14 @@ flowchart TB
     AppServices -->|实现或使用| Contracts
     Contracts --> Models
     AppServices --> Infra
+    AppServices -->|发布事件| Events
     WebCore --> Models
+    WebCore --> Telemetry
+    WorkerHost --> Telemetry
     TaskCore --> Queue
-    TaskCore -->|订阅配置变更| Infra
+    TaskCore -->|订阅配置变更| Events
+    Events --> TraceCore
+    Queue --> TraceCore
     Repo --> Queue
     Repo --> DbCore
     Queue --> DbCore
@@ -92,14 +102,14 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    QueueModels["QueueTask.Database<br/>公共 QueueTask / TaskSetting 模型"]
+    QueueModels["QueueTask.Database<br/>公共 QueueTask / QueueTaskTrace / TaskSetting 模型"]
     Business["Repository.DatabaseContext<br/>业务实体 + 任务表映射"]
     Logger["Logger.Database<br/>LogDatabaseContext / Log"]
-    Events["EventBus.Database<br/>EventBusDatabaseContext<br/>EventBusStream / EventBusMessage"]
+    Events["EventBus.Database<br/>EventBusDatabaseContext<br/>EventBusStream / EventBusMessage / EventBusTrace"]
     Core["Repository.Core<br/>CD / CUD、基础上下文<br/>分区支持、连接注册、健康检查"]
-    BusinessDb[("业务存储<br/>业务表、QueueTask、TaskSetting")]
+    BusinessDb[("业务存储<br/>业务表、QueueTask、QueueTaskTrace、TaskSetting")]
     LogDb[("日志存储<br/>Log")]
-    EventDb[("事件存储<br/>EventBusStream、EventBusMessage")]
+    EventDb[("事件存储<br/>EventBusStream、EventBusMessage、EventBusTrace")]
 
     QueueModels -->|映射到| Business
     Business -.->|复用机制| Core
@@ -116,7 +126,7 @@ flowchart TB
 | Repository.Core | 提供公共机制，不拥有具体业务表，也不决定各模块连接哪个数据库 |
 | QueueTask.Database | 提供公共任务模型、泛型生产者、存储和管理能力，使用宿主指定的业务上下文 |
 | Logger.Database | 拥有 Log 模型、写入与查询上下文，对外提供组件入口 |
-| EventBus.Database | 拥有事件模型及上下文；Stream、Message 继承 CD，使用普通表 |
+| EventBus.Database | 管理广播位置、消息和追踪附表。三种实体都继承 CD，使用普通表 |
 
 `AddPostgreSqlContext<TContext>` 按具体上下文配置固定连接、迁移历史表和可选分区支持。内部使用 `UseNpgsql(connectionString)`，数据源及连接池交给 Npgsql 提供程序管理，不保证每个上下文类型独占连接池
 
@@ -164,6 +174,9 @@ sequenceDiagram
     Note over Producer,Db: Create 不调用 SaveChanges，也不提交事务
     App->>Db: SaveChangesAsync
     Db->>Store: 保存业务变更与任务记录
+    opt 开启队列传播且有有效的追踪上下文
+        Db->>Store: 在同一事务内写入 QueueTaskTrace
+    end
     App->>Db: CommitAsync
     Db->>Store: 提交事务
 ```
@@ -178,7 +191,7 @@ flowchart TB
     OrderProducer["QueueTaskProducer&lt;OrderDatabaseContext&gt;"] --> OrderContext["OrderDatabaseContext 的连接与表映射"]
     UserContext -->|不同实际目标时| UserDb[("用户库的 QueueTask")]
     OrderContext -->|不同实际目标时| OrderDb[("订单库的 QueueTask")]
-    UserContext -.->|同库、同 schema、同表映射时| Shared[("共享 QueueTask / TaskSetting")]
+    UserContext -.->|同库、同 schema、同表映射时| Shared[("共享 QueueTask / QueueTaskTrace / TaskSetting")]
     OrderContext -.->|同库、同 schema、同表映射时| Shared
 ```
 
@@ -226,6 +239,7 @@ ID 节点分配、续期及租约失效检查独立于普通业务缓存。共�
 ```mermaid
 flowchart LR
     Logging["ILogger 调用"] --> Buffer["有界内存缓冲"]
+    Logging -.->|按类别和级别过滤| OTLP["OpenTelemetry Logs → OTLP 接收端"]
     Buffer --> Spool["后台落盘<br/>进程独立缓冲目录"]
     Spool --> Writer["后台批量入库<br/>LogDatabaseContext"]
     Writer --> LogDb[("日志写库 / Log 表")]
@@ -236,7 +250,7 @@ flowchart LR
     Clear["LogClearTask"] -->|按 Project 与保留时间清理| LogDb
 ```
 
-一个宿主只配置一个数据库日志写入目标。多个项目可以共用日志库，以 Project 标记来源，清理仅处理当前 Project。日志查询的 Project 是检索条件，调用方仍负责访问控制
+[OpenTelemetry](Observability.md) 直接订阅宿主的日志，不读取数据库日志。一个宿主只配置一个数据库日志写入目标。多个项目可以共用日志库，以 Project 标记来源，清理仅处理当前 Project。日志查询的 Project 是检索条件，调用方仍负责访问控制
 
 数据库日志采用尽力持久化，不参与业务提交，也不保证绝不丢失；不能代替需要和业务原子提交的审计记录。`Logger.LocalFile` 是另一个可选日志组件，与数据库日志内部的缓冲文件不是同一职责
 
@@ -249,7 +263,7 @@ flowchart LR
     App["应用服务"] --> Publisher["IEventPublisher"]
     Publisher --> Backend{"选择事件后端"}
     Backend -->|Redis| Redis[("EventBus.Redis<br/>Redis Streams")]
-    Backend -->|Database| Database[("EventBus.Database<br/>Stream / Message 表")]
+    Backend -->|Database| Database[("EventBus.Database<br/>Stream / Message / Trace 表")]
     Redis --> Instances["同目标、同 Scope<br/>且已注册监听的运行实例"]
     Database --> Instances
     Instances -->|并发派发| Listeners["订阅同一事件名的 EventSubscribe 监听方法"]
@@ -303,11 +317,13 @@ flowchart LR
     Host -->|安装生成的注册| Container["DI 容器<br/>应用接口 → 实现类型"]
     Explicit["宿主显式注册<br/>ILogManageService → LogManageService"] --> Container
     Consumer["Controller / 请求适配器 / 任务类"] -->|按应用接口解析| Container
-    Proxy --> Runtime["SourceGenerator.Runtime<br/>日志、缓存、重试、并发行为"]
+    Proxy --> Runtime["SourceGenerator.Runtime<br/>追踪、日志、缓存、重试、并发行为"]
     Mapping --> Context["对应 DbContext 的模型构建"]
 ```
 
 普通业务项目通过 `Directory.Build.props` 隐式接入生成器及运行时。Infrastructure、Deployment 和生成器自身不参与这套默认引用；Logger.Database 和 EventBus.Database 为生成自身 EF 映射显式引用 Analyzer
+
+宿主调用 `BatchRegisterServices(traceBusinessMethods: telemetry.TraceMethods)` 时决定是否启用[业务方法追踪](SourceGenerator.md#trace)。关闭业务追踪时，日志、缓存、重试和并发限制仍按各自的特性执行。
 
 应用实现通过 `[RegisterService(typeof(IUserService), Lifetime = ServiceLifetime.Scoped)]` 指定契约，生成接口到实现类型的注册。Controller 和任务类通过接口获取服务；仅管理宿主使用的 `ILogManageService` 在接入日志查询组件后显式注册
 
@@ -331,7 +347,7 @@ flowchart LR
 
 业务、日志和数据库事件分别拥有自己的迁移入口和历史表，读上下文复用对应写模型，不生成独立迁移。工具默认读取自身配置，不依赖启动 WebAPI；框架普通启动不自动执行数据库迁移
 
-日志和事件与业务共用物理数据库时，仍分别管理各自表集合。多个业务上下文共享 QueueTask / TaskSetting 的场景，应单独明确这些共享物理表的唯一迁移归属
+日志和事件与业务共用物理数据库时，仍分别管理各自表集合。多个业务上下文共享 QueueTask / QueueTaskTrace / TaskSetting 的场景，应单独明确这些共享物理表的唯一迁移归属
 
 Deployment 只生成部署文件，不自动连接服务器或安装服务。健康检查由宿主显式注册，它说明相应连接的可访问性，不代表迁移版本、复制延迟或完整业务用例已经验证
 
@@ -351,5 +367,6 @@ Deployment 只生成部署文件，不自动连接服务器或安装服务。健
 | Worker 的存储与执行范围 | [TaskWorkerServiceCollectionExtensions](../ProjectCore/TaskService.Core/TaskWorkerServiceCollectionExtensions.cs) |
 | 缓存和锁的代理使用 | [CacheableBehavior](../SourceGenerator/SourceGenerator.Runtime/Pipeline/Behaviors/CacheableBehavior.cs)、[ConcurrencyLimitBehavior](../SourceGenerator/SourceGenerator.Runtime/Pipeline/Behaviors/ConcurrencyLimitBehavior.cs) |
 | 默认及专用 Redis 锁注册 | [ServiceCollectionExtensions](../Infrastructure/DistributedLock.Redis/IServiceCollectionExtensions.cs) |
+| 观测注册与消息传播 | [宿主注册](../Infrastructure/Observability/ObservabilityServiceCollectionExtensions.cs)、[Web 请求采集](../ProjectCore/WebAPI.Core/Extensions/WebObservabilityExtensions.cs)、[W3C 上下文](../Infrastructure/Observability.Core/Tracing/W3CTraceContext.cs) |
 | 日志接入 | [ILoggingBuilderExtensions](../Infrastructure/Logger.Database/ILoggingBuilderExtensions.cs) |
 | 数据库工具配置 | [ToolDatabaseOptions](../Repository.Tool/Configuration/ToolDatabaseOptions.cs) |

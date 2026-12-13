@@ -7,6 +7,9 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
 using System.Reflection;
+using TaskService.Core.Diagnostics;
+using TaskService.Core.Models;
+using TaskService.Core.Tasks;
 using static TaskService.Core.QueueTask.QueueTaskBuilder;
 
 namespace TaskService.Core.QueueTask;
@@ -14,7 +17,7 @@ namespace TaskService.Core.QueueTask;
 /// <summary>
 /// 队列任务后台执行服务
 /// </summary>
-internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILogger<QueueTaskBackgroundService> logger, IDistributedLock distLock, IQueueTaskStore store) : BackgroundService
+internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILogger<QueueTaskBackgroundService> logger, IDistributedLock distLock, IQueueTaskStore store, TaskWorkerSelection selection) : BackgroundService
 {
     /// <summary>
     /// 队列任务默认租约时长
@@ -170,6 +173,7 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
         CancellationTokenSource? renewLeaseTokenSource = null;
         Task? renewLeaseTask = null;
         IDistributedLockHandle? lockActionState = null;
+        TaskExecution? execution = null;
 
         try
         {
@@ -190,6 +194,12 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
             if (queueTask is null)
             {
                 return;
+            }
+
+            if (selection.TraceQueueTasks || selection.MeasureQueueTasks)
+            {
+                var parent = selection.TraceQueueTasks ? await store.GetTraceParentAsync(queueTaskId, cancellationToken) : default;
+                execution = new TaskExecution(queueTaskInfo.Name, selection.TraceQueueTasks, selection.MeasureQueueTasks, queueTaskId, queueTask.Count, parent);
             }
 
             var parameterType = queueTaskInfo.Method.GetParameters().FirstOrDefault()?.ParameterType;
@@ -242,12 +252,14 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
 
             await store.CompleteTaskAsync(queueTaskId, workerId, isReturnVoid, callbackResult, cancellationToken);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
         {
             // 已超出停机期限，保留记录及租约由下一实例恢复
+            execution?.Fail(exception);
         }
         catch (Exception ex)
         {
+            execution?.Fail(ex);
             try
             {
                 // 同步方法异常由反射包装，等待异步方法时会直接得到原异常
@@ -291,6 +303,7 @@ internal class QueueTaskBackgroundService(IServiceProvider serviceProvider, ILog
             }
 
             runingTaskList.TryRemove(queueTaskId, out _);
+            execution?.Dispose();
         }
     }
 

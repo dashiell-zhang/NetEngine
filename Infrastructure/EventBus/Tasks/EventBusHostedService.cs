@@ -1,10 +1,14 @@
+using EventBus.Listeners;
+using EventBus.Models;
+using EventBus.Tracing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 
-namespace EventBus;
+namespace EventBus.Tasks;
 
 /// <summary>
 /// 为有监听的宿主建立消费起点并读取事件，定期清理广播历史
@@ -316,6 +320,8 @@ internal sealed class EventBusHostedService(EventListenerRegistry registry, ISer
     private async Task InvokeListenerAsync(EventListener listener, EventEnvelope message, CancellationToken cancellationToken)
     {
 
+        using var scope = settings.TracingEnabled ? EventTracing.StartListener(listener, message, settings.PropagateContext) : default;
+        var activity = scope.Activity;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -323,9 +329,11 @@ internal sealed class EventBusHostedService(EventListenerRegistry registry, ISer
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            activity?.SetTag("netengine.cancelled", true);
         }
         catch (Exception ex)
         {
+            activity?.SetStatus(ActivityStatusCode.Error).SetTag("error.type", ex.GetType().FullName);
             logger.LogError(ex, "事件监听失败 Scope={Scope} EventId={EventId} EventName={EventName} Handler={HandlerType}.{HandlerMethod}", settings.Scope, message.EventId, message.EventName, listener.Method.DeclaringType, listener.Method.Name);
         }
 

@@ -1,6 +1,8 @@
 # 架构与项目边界
 
-本文说明 NetEngine 的分层职责、依赖方向、宿主引用关系与项目拆分原则。新增功能或调整项目引用前，应先根据这里的边界确认代码应该放在哪一层
+**解决什么问题**　新增功能时，先确定谁接收请求、谁执行业务规则、谁负责存取数据。按这些职责安排代码和项目引用，WebAPI 和后台任务就可以复用同一套业务逻辑。
+
+**场景示例**　要让管理员和定时任务都能停用过期商品，可以在 `Application.Interface` 定义停用操作，在 `Application.Service` 判断有效期并保存变更。Controller 和任务类分别传入商品编号，过期规则只需维护一份。
 
 框架整体关系与运行流程可先阅读 [框架架构设计图](ArchitectureDiagrams.md)
 
@@ -71,6 +73,8 @@ Infrastructure 按能力拆分为抽象、公共实现或厂商实现，当前�
 - `EventBus`、`EventBus.Redis`、`EventBus.Database`，公共广播运行能力及可替换存储；数据库后端拥有独立的 EventBusDatabaseContext，按宿主传入的连接访问主库，不依赖业务 Repository
 - `FileStorage`、`FileStorage.AliCloud`、`FileStorage.TencentCloud`
 - `SMS`、`SMS.AliCloud`、`SMS.TencentCloud`
+- [Observability.Core](../Infrastructure/Observability.Core/Observability.Core.csproj) 只依赖 .NET，供 `EventBus` 和 `QueueTask.Database` 创建消息追踪节点、提取和恢复 W3C 上下文
+- [Observability](Observability.md) 在服务端注册 OpenTelemetry，统一配置采样、内容过滤和 OTLP 导出。`WebAPI.Core` 负责 HTTP 入站请求采集。业务、任务和事件通过 .NET 的 `Activity`、`Meter` 和 `ILogger` 记录数据，无需引用具体观测平台
 - `Logger.Database`、`Logger.LocalFile`；数据库日志拥有独立写读上下文和查询入口
 - `Repository.Core`：公共实体约定、PostgreSQL 分区、上下文注册和连接检查
 - `QueueTask.Database`：可复用队列、TaskSetting、入队、管理及存储操作，表随各模块业务库部署
@@ -104,7 +108,7 @@ ProjectCore 负责多个宿主共同需要的运行能力，不承载具体业�
 
 仓库通过源码生成器提供以下注册入口：
 
-- `BatchRegisterServices()` 注册当前启动项目及其引用程序集内标记了 `[RegisterService]` 的服务
+- `BatchRegisterServices` 注册当前启动项目及其引用程序集内标记了 `[RegisterService]` 的服务。宿主通过 `traceBusinessMethods` 参数控制[业务方法追踪](SourceGenerator.md#trace)
 - `BatchRegisterBackgroundServices()` 注册当前启动项目及其引用程序集内符合条件的后台服务
 
 服务是否进入宿主的注册范围，取决于宿主是否引用了对应类库。因此，项目引用也是服务边界的一部分

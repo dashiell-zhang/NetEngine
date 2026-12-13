@@ -2,6 +2,8 @@ using Common;
 using IdentifierGenerator;
 using Microsoft.EntityFrameworkCore;
 using QueueTask.Database.Models;
+using QueueTask.Database.Tracing;
+using System.Diagnostics;
 using System.Transactions;
 
 namespace QueueTask.Database;
@@ -9,7 +11,7 @@ namespace QueueTask.Database;
 /// <summary>
 /// 将任务固定写入指定业务上下文，复用业务事务或独立提交
 /// </summary>
-public sealed class QueueTaskProducer<TContext>(TContext db, IDbContextFactory<TContext> factory, IdService idService) : IQueueTaskProducer where TContext : DbContext
+public sealed class QueueTaskProducer<TContext>(TContext db, IDbContextFactory<TContext> factory, IdService idService, QueueTaskTracing<TContext> tracing) : IQueueTaskProducer where TContext : DbContext
 {
 
     /// <summary>
@@ -23,9 +25,23 @@ public sealed class QueueTaskProducer<TContext>(TContext db, IDbContextFactory<T
             throw new InvalidOperationException("事务入队需要所属业务上下文已经开启显式事务");
         }
 
-        var task = CreateRecord(name, parameter, planTime, callbackName, callbackParameter, parentTaskId);
-        db.Set<Models.QueueTask>().Add(task);
-        return task.Id;
+        using var scope = tracing.StartProducer(name);
+        var producer = scope.Activity;
+        try
+        {
+            var task = CreateRecord(name, parameter, planTime, callbackName, callbackParameter, parentTaskId);
+            db.Set<Models.QueueTask>().Add(task);
+            if (producer is not null)
+            {
+                tracing.Capture(db, task, producer);
+            }
+            return task.Id;
+        }
+        catch (Exception exception)
+        {
+            producer?.SetStatus(ActivityStatusCode.Error).SetTag("error.type", exception.GetType().FullName);
+            throw;
+        }
 
     }
 
@@ -33,7 +49,20 @@ public sealed class QueueTaskProducer<TContext>(TContext db, IDbContextFactory<T
     /// <summary>
     /// 在新上下文独立保存，失败直接向调用方报告异常
     /// </summary>
-    public async Task<long> CreateSingleAsync(string name, object? parameter, DateTimeOffset? planTime = null, string? callbackName = null, object? callbackParameter = null, long? parentTaskId = null, CancellationToken cancellationToken = default)
+    public Task<long> CreateSingleAsync(string name, object? parameter, DateTimeOffset? planTime = null, string? callbackName = null, object? callbackParameter = null, long? parentTaskId = null, CancellationToken cancellationToken = default)
+    {
+
+        return tracing.Source is null
+            ? CreateStandaloneAsync(name, parameter, planTime, callbackName, callbackParameter, parentTaskId, cancellationToken)
+            : CreateTracedAsync(name, parameter, planTime, callbackName, callbackParameter, parentTaskId, cancellationToken);
+
+    }
+
+
+    /// <summary>
+    /// 无追踪时保留原有独立入队的保存路径
+    /// </summary>
+    private async Task<long> CreateStandaloneAsync(string name, object? parameter, DateTimeOffset? planTime, string? callbackName, object? callbackParameter, long? parentTaskId, CancellationToken cancellationToken)
     {
 
         using var suppressed = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
@@ -42,6 +71,46 @@ public sealed class QueueTaskProducer<TContext>(TContext db, IDbContextFactory<T
         context.Set<Models.QueueTask>().Add(task);
         await context.SaveChangesAsync(cancellationToken);
         return task.Id;
+
+    }
+
+
+    /// <summary>
+    /// 独立入队时仅在需要跨进程传播时开启显式事务，共同提交任务与附表
+    /// </summary>
+    private async Task<long> CreateTracedAsync(string name, object? parameter, DateTimeOffset? planTime, string? callbackName, object? callbackParameter, long? parentTaskId, CancellationToken cancellationToken)
+    {
+
+        using var scope = tracing.StartProducer(name);
+        var producer = scope.Activity;
+        try
+        {
+            using var suppressed = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+            await using var context = await factory.CreateDbContextAsync(cancellationToken);
+            var task = CreateRecord(name, parameter, planTime, callbackName, callbackParameter, parentTaskId);
+            context.Set<Models.QueueTask>().Add(task);
+
+            await using var transaction = tracing.Interceptor is not null && producer?.IdFormat == ActivityIdFormat.W3C
+                ? await context.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+            tracing.Capture(context, task, producer);
+            await context.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+            return task.Id;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            producer?.SetTag("netengine.task.result", "canceled");
+            throw;
+        }
+        catch (Exception exception)
+        {
+            producer?.SetStatus(ActivityStatusCode.Error).SetTag("error.type", exception.GetType().FullName);
+            throw;
+        }
 
     }
 

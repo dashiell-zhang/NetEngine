@@ -1,0 +1,68 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 2s
+    limit_mib: 512
+    spike_limit_mib: 128
+  batch:
+    timeout: 2s
+    send_batch_size: 4096
+    send_batch_max_size: 8192
+  # APM 的服务环境筛选使用 deployment.environment，保留宿主的标准资源属性
+  resource/environment:
+    attributes:
+      - key: deployment.environment
+        from_attribute: deployment.environment.name
+        action: insert
+  signozlogsnormalizer: {}
+  # 从服务端 Span 计算服务概览中的请求速率、错误率和延迟
+  signozspanmetrics/delta:
+    aggregation_temporality: AGGREGATION_TEMPORALITY_DELTA
+    metrics_exporter: signozclickhousemetrics
+    metrics_flush_interval: 15s
+    enable_exp_histogram: true
+    dimensions:
+      - name: service.namespace
+        default: default
+      - name: deployment.environment
+        default: default
+      - name: service.version
+
+exporters:
+  clickhousetraces:
+    datasource: tcp://clickhouse:9000/signoz_traces
+    use_new_schema: true
+    sending_queue: { enabled: false }
+  clickhouselogsexporter:
+    dsn: tcp://clickhouse:9000/signoz_logs
+    use_new_schema: true
+    sending_queue: { enabled: false }
+  signozclickhousemetrics:
+    dsn: tcp://clickhouse:9000/signoz_metrics
+    sending_queue: { enabled: false }
+  metadataexporter:
+    dsn: tcp://clickhouse:9000/signoz_metadata
+    enabled: true
+    cache: { provider: in_memory }
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/environment, signozspanmetrics/delta, batch]
+      exporters: [clickhousetraces, metadataexporter]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/environment, batch]
+      exporters: [signozclickhousemetrics, metadataexporter]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/environment, signozlogsnormalizer, batch]
+      exporters: [clickhouselogsexporter, metadataexporter]

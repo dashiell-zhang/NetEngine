@@ -4,6 +4,7 @@ using Common;
 using DistributedLock.Redis;
 using EventBus;
 using EventBus.Database;
+using EventBus.Models;
 using EventBus.Redis;
 using FileStorage.AliCloud;
 using IdentifierGenerator;
@@ -12,6 +13,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
 using NetEngine.Generated;
 using Npgsql;
+using Observability;
 using Repository;
 using Repository.Core.Partitioning;
 using SMS.AliCloud;
@@ -54,20 +56,22 @@ class Program
             .ConfigureServices((hostContext, services) =>
             {
 
+                var telemetry = services.AddNetEngineOpenTelemetry(hostContext.Configuration, hostContext.HostingEnvironment);
+
                 var connectionString = hostContext.Configuration.GetConnectionString("dbConnection");
                 // 启动时读取一次写库分区目录，池化上下文和工厂共用只读快照
                 var partitionSnapshot = PartitionTableSnapshot.Load(connectionString!);
                 services.AddPostgreSqlContext<DatabaseContext>(connectionString!, snapshot: partitionSnapshot, migrationHistoryTable: DatabaseContext.MigrationHistoryTable);
-                services.AddQueueTaskDatabase<DatabaseContext>();
+                services.AddQueueTaskDatabase<DatabaseContext>(tracing: telemetry.TraceQueue, propagateContext: telemetry.Tracing.QueueTask.PropagateContext);
                 var readConnectionString = hostContext.Configuration.GetConnectionString("dbReadConnection");
                 services.AddPostgreSqlContext<ReadDatabaseContext>(string.IsNullOrWhiteSpace(readConnectionString) ? connectionString! : readConnectionString, readOnly: true, snapshot: partitionSnapshot, migrationHistoryTable: DatabaseContext.MigrationHistoryTable);
 
-                services.BatchRegisterServices();
+                services.BatchRegisterServices(traceBusinessMethods: telemetry.TraceMethods);
                 services.BatchRegisterBackgroundServices();
                 services.AddPartitionMaintenance<DatabaseContext>(hostContext.Configuration["DatabaseIdentity:Business"] ?? "NetEngine.Business");
 
 
-                services.AddTaskWorker<DatabaseContext>(Assembly.GetExecutingAssembly().GetTypes().Where(type => type.IsSubclassOf(typeof(TaskBase)) && !type.IsAbstract && type.IsPublic));
+                services.AddTaskWorker<DatabaseContext>(Assembly.GetExecutingAssembly().GetTypes().Where(type => type.IsSubclassOf(typeof(TaskBase)) && !type.IsAbstract && type.IsPublic), traceScheduleTasks: telemetry.Enabled && telemetry.Tracing.Enabled && telemetry.Tracing.ScheduleTask.Enabled, measureQueueTasks: telemetry.Enabled && telemetry.Metrics.Enabled && telemetry.Metrics.QueueTask, measureScheduleTasks: telemetry.Enabled && telemetry.Metrics.Enabled && telemetry.Metrics.ScheduleTask);
 
                 #region 注册短信服务
 
@@ -156,6 +160,9 @@ class Program
 
 
                 // 注册各进程独立消费的广播事件，默认后端为 Redis Streams
+                if (telemetry.TraceEvents)
+                    services.AddEventBusTracing(telemetry.Tracing.EventBus.PropagateContext);
+
                 var eventBusSection = hostContext.Configuration.GetRequiredSection("EventBus");
                 switch (eventBusSection.GetValue<EventBusProvider>("Provider"))
                 {

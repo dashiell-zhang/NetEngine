@@ -42,8 +42,9 @@ internal static class ServiceRegistrationAggregation
     /// <param name="compilation">当前编译</param>
     /// <param name="serviceCollectionSymbol">IServiceCollection 类型符号</param>
     /// <param name="methodPrefix">引用注册方法名称前缀</param>
+    /// <param name="passBusinessTracing">是否匹配携带业务追踪开关的普通服务注册签名</param>
     /// <returns>按照引用程序集遍历顺序排列的方法名称</returns>
-    public static IReadOnlyList<string> FindReferencedRegistrationMethods(Compilation compilation, INamedTypeSymbol serviceCollectionSymbol, string methodPrefix)
+    public static IReadOnlyList<string> FindReferencedRegistrationMethods(Compilation compilation, INamedTypeSymbol serviceCollectionSymbol, string methodPrefix, bool passBusinessTracing = false)
     {
 
         var assemblyName = compilation.AssemblyName ?? "Assembly";
@@ -67,7 +68,8 @@ internal static class ServiceRegistrationAggregation
                 .OfType<IMethodSymbol>()
                 .Any(method => method.IsStatic
                                && method.IsExtensionMethod
-                               && method.Parameters.Length == 1
+                               && method.Parameters.Length == (passBusinessTracing ? 2 : 1)
+                               && (!passBusinessTracing || method.Parameters[1].Type.SpecialType == SpecialType.System_Boolean)
                                && SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, serviceCollectionSymbol));
 
             if (hasMethod)
@@ -87,16 +89,18 @@ internal static class ServiceRegistrationAggregation
     /// <param name="builder">生成代码构建器</param>
     /// <param name="batchMethodName">批量注册方法名称</param>
     /// <param name="methodNames">按调用顺序排列的注册方法名称</param>
-    public static void AppendBatchMethod(StringBuilder builder, string batchMethodName, IReadOnlyList<string> methodNames)
+    /// <param name="passBusinessTracing">是否将宿主的业务追踪开关传给各程序集</param>
+    public static void AppendBatchMethod(StringBuilder builder, string batchMethodName, IReadOnlyList<string> methodNames, bool passBusinessTracing = false)
     {
 
         builder.AppendLine();
-        builder.Append("    public static IServiceCollection ").Append(batchMethodName).AppendLine("(this IServiceCollection services)");
+        builder.Append("    public static IServiceCollection ").Append(batchMethodName).Append("(this IServiceCollection services");
+        builder.AppendLine(passBusinessTracing ? ", bool traceBusinessMethods = false)" : ")");
         builder.AppendLine("    {");
 
         foreach (var methodName in methodNames)
         {
-            builder.Append("        services.").Append(methodName).AppendLine("();");
+            builder.Append("        services.").Append(methodName).AppendLine(passBusinessTracing ? "(traceBusinessMethods);" : "();");
         }
 
         builder.AppendLine("        return services;");

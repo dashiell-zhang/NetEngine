@@ -1,6 +1,10 @@
 # 源码生成器
 
-仓库使用 `SourceGenerator.Core` 在编译期生成重复代码，使用 `SourceGenerator.Runtime` 提供特性和代理运行时。常规业务项目不需要手动引用这两个项目，根目录 `Directory.Build.props` 会自动接入
+**解决什么问题**　每新增一个服务，都要注册接口和实现，还可能要给方法加上缓存、重试或追踪。`SourceGenerator.Core` 在编译时根据特性生成注册代码、方法代理和 EF Core 映射，`SourceGenerator.Runtime` 提供特性和运行时行为。
+
+**场景示例**　[站点编辑服务](../Application/Application.Service/Site/SiteService.cs) 既要限制并发，又要统计一次保存花了多久。在方法上依次声明 `[Trace]` 和 `[ConcurrencyLimit]`，生成器就会把等待并发许可的时间也计入保存耗时。关闭业务追踪后，并发限制仍然生效。
+
+常规业务项目通过根目录 `Directory.Build.props` 自动接入，无需手动引用这两个项目。
 
 ## 自动接入范围
 
@@ -36,11 +40,13 @@ public class UserService : IUserService
 }
 ```
 
-启动项目调用一次：
+启动项目只调用一次 `BatchRegisterServices`。已接入 [OpenTelemetry](Observability.md#新宿主接入) 的 WebAPI 使用启动阶段取得的配置，将[业务追踪](#trace)开关传给所有参与注册的程序集。
 
 ```csharp
-builder.Services.BatchRegisterServices();
+builder.Services.BatchRegisterServices(traceBusinessMethods: telemetry.TraceMethods);
 ```
+
+无需业务追踪的宿主可直接调用 `builder.Services.BatchRegisterServices();`。省略参数时，`[Trace]` 默认关闭，其他代理行为保留。
 
 该方法会聚合当前启动项目及其引用程序集生成的服务注册代码。上例生成 `AddScoped<IUserService, UserService>()`，调用方注入 `IUserService`；接口位于 `Application.Interface`，实现位于应用服务项目
 
@@ -108,7 +114,7 @@ builder.Services.BatchRegisterBackgroundServices();
 
 ## AutoProxy 方法代理
 
-`[AutoProxy]` 会为服务生成派生代理，并由 `[RegisterService]` 生成的 DI 代码注册代理实现。下面将日志行为声明在接口上，把重试配置放在实现方法上
+`[AutoProxy]` 会为服务生成派生代理，由 `[RegisterService]` 生成的 DI 代码在启动时按启用的行为选择实现。下面将日志行为声明在接口上，把重试配置放在实现方法上
 
 ```csharp
 public interface IProductService
@@ -144,9 +150,35 @@ public class ProductService : IProductService
 
 目标类不能是 `static`、`sealed`、`abstract` 或 `record class`，并且至少包含一个 `public` 构造函数。不支持的目标或方法签名会产生 `AutoProxy001` 等编译错误，应按诊断调整声明，不要绕过代理手写重复逻辑
 
+### Trace
+
+在 `[AutoProxy]` 服务的可重写方法或对应接口方法上标注 `[Trace]`，通过 DI 获取服务后调用。默认节点名为 `实现类型名.方法名`，例如 `ProductService.GetAsync`。也可以指定固定名称，避免把用户或订单编号拼入节点名。
+
+例如给上面的 `ProductService.GetAsync` 添加追踪，保留原方法体，只调整方法上的特性。
+
+```csharp
+[Trace(Name = "Product.Load")]
+[Retry(MaxRetries = 2, DelaySeconds = 1)]
+```
+
+内置宿主启用 [OpenTelemetry](Observability.md#从本机开始) 后，`Tracing:Enabled` 和 `Tracing:BusinessMethod:Enabled` 默认开启。自定义宿主还需在[自动注册服务](#自动注册服务)时传入 `telemetry.TraceMethods`。修改配置后重启宿主。
+
+| 特性顺序（从上到下） | 一个追踪节点覆盖的范围 |
+|---|---|
+| `[Trace]`、`[Retry]` | 首次调用到重试结束，包含重试等待 |
+| `[Retry]`、`[Trace]` | 每次尝试各有一个节点 |
+| `[Trace]`、`[ConcurrencyLimit]` | 包含等待并发许可的时间，参见 [SiteService.EditSiteAsync](../Application/Application.Service/Site/SiteService.cs) |
+| `[Trace]`、`[Logging]` | 日志行为在业务节点内执行。模板默认过滤 `ProxyRuntime`，详见[日志导出](Observability.md#日志) |
+
+接口上的行为先于实现方法执行。[ProductService 示例](#autoproxy-方法代理)中的 `[Logging]` 声明在接口上，因此仍在 `Product.Load` 外层。需要让某条业务日志关联到该节点时，可在方法内调用 `ILogger<T>`。
+
+`[Trace]` 记录耗时和故障类型，单独标记取消，不读取参数、返回值或流元素。异步流从实际枚举开始追踪，每次枚举独立计时，结束、提前释放、异常或取消时关闭节点。
+
+关闭业务追踪时，仅使用 `[Trace]` 的服务直接注册原实现。还声明了其他行为的服务使用保留这些行为的代理。开启追踪后，采样结果只影响链路记录，业务方法照常执行。
+
 ### Logging
 
-`[Logging]` 记录 executing、executed 和 exception 阶段的结构化日志，包括方法、追踪标识、参数、耗时、结果和异常堆栈等信息
+`[Logging]` 记录 executing、executed 和 exception 阶段的结构化日志，包括方法、单次代理调用标识 `invocationId`、参数、耗时、结果和异常堆栈等信息。自定义行为可通过 `InvocationContext.InvocationId` 获取该 Guid。分布式链路的 `TraceId` 和 `SpanId` 由 `Activity.Current` 提供。
 
 日志级别检查或写入失败时，业务调用仍会执行，调用方仍能取得业务返回值或收到原始业务异常
 
@@ -323,7 +355,7 @@ modelBuilder.ApplyPartitionTables(this);
 ## 新增能力时的检查清单
 
 - 新服务是否可以直接使用 `[RegisterService]`
-- 宿主是否已经调用 `BatchRegisterServices()`
+- 宿主是否只调用一次 `BatchRegisterServices`，使用 `[Trace]` 时是否传入 `telemetry.TraceMethods`
 - 新后台服务是否已经由 `BatchRegisterBackgroundServices()` 覆盖
 - 代理类是否同时标记 `[AutoProxy]` 和 `[RegisterService]`
 - 被拦截方法是否可代理，并且调用方是否通过 DI 获取服务

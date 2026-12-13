@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 using TaskService.Core.QueueTask;
 using TaskService.Core.ScheduleTask;
 
-namespace TaskService.Core;
+namespace TaskService.Core.Tasks;
 
 /// <summary>
 /// 同步所选模块的任务定义和运行配置，Debug 仍由宿主交互启用
@@ -167,6 +167,7 @@ internal class TaskSettingSyncBackgroundService(IServiceProvider serviceProvider
                     ScheduleTaskBuilder.scheduleMethodList.TryAdd(taskName, new ScheduleTaskInfo
                     {
                         Name = taskName,
+                        TemplateName = item.Name,
                         Cron = string.IsNullOrWhiteSpace(item.Cron) ? scheduleTaskInfo.DefaultCron : item.Cron,
                         DefaultCron = scheduleTaskInfo.DefaultCron,
                         Method = scheduleTaskInfo.Method,

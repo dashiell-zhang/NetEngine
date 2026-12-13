@@ -69,6 +69,13 @@ public class DatabaseContext : RepositoryDbContext
 
     public DbSet<global::QueueTask.Database.Models.QueueTask> QueueTask { get; set; }
 
+
+    /// <summary>
+    /// 本业务库的队列任务追踪上下文
+    /// </summary>
+    public DbSet<QueueTaskTrace> QueueTaskTrace { get; set; }
+
+
     public DbSet<RegionArea> RegionArea { get; set; }
 
     public DbSet<RegionCity> RegionCity { get; set; }

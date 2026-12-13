@@ -52,6 +52,7 @@ public class SiteService(DatabaseContext db, IdService idService) : ISiteService
     /// </summary>
     /// <param name="editSite"></param>
     /// <returns></returns>
+    [Trace(Name = "Site.Update")]
     [ConcurrencyLimit]
     public virtual async Task<bool> EditSiteAsync(SiteDto editSite)
     {

@@ -1,3 +1,8 @@
+using EventBus.Listeners;
+using EventBus.Messaging;
+using EventBus.Models;
+using EventBus.Tasks;
+using EventBus.Tracing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -9,6 +14,22 @@ namespace EventBus;
 /// </summary>
 public static class EventBusServiceCollectionExtensions
 {
+
+    /// <summary>
+    /// 启用公共发布与消费追踪，可单独关闭跨进程上下文传播
+    /// </summary>
+    public static IServiceCollection AddEventBusTracing(this IServiceCollection services, bool propagateContext = true)
+    {
+
+        services.Replace(ServiceDescriptor.Singleton<IEventPublisher, TracingEventPublisher>());
+        return services.PostConfigure<EventBusOptions>(options =>
+        {
+            options.TracingEnabled = true;
+            options.PropagateContext = propagateContext;
+        });
+
+    }
+
 
     /// <summary>
     /// 在业务服务注册完成后配置唯一的广播后端
@@ -41,7 +62,7 @@ public static class EventBusServiceCollectionExtensions
         {
             services.AddSingleton<IEventTransport>(provider => transportFactory(provider));
         }
-        services.AddSingleton<IEventPublisher, EventPublisher>();
+        services.TryAddSingleton<IEventPublisher, EventPublisher>();
         services.AddSingleton<IHostedService, EventBusHostedService>();
         return services;
 

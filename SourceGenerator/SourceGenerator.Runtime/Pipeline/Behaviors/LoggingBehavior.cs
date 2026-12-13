@@ -256,7 +256,7 @@ public sealed class LoggingBehavior : IInvocationAsyncBehavior, IInvocationBehav
         {
             ["event"] = eventName,
             ["method"] = ctx.Method,
-            ["traceId"] = ctx.TraceId,
+            ["invocationId"] = ctx.InvocationId,
         };
 
         if (ctx.Args is not null)

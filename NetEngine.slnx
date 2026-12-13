@@ -16,6 +16,8 @@
     <Project Path="Deployment/Deployment.csproj" />
   </Folder>
   <Folder Name="/Infrastructure/">
+    <Project Path="Infrastructure/Observability.Core/Observability.Core.csproj" />
+    <Project Path="Infrastructure/Observability/Observability.csproj" />
     <Project Path="Infrastructure/Repository.Core/Repository.Core.csproj" />
     <Project Path="Infrastructure/QueueTask.Database/QueueTask.Database.csproj" />
     <Project Path="Infrastructure/EventBus/EventBus.csproj" />

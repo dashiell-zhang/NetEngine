@@ -270,14 +270,17 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
                     continue;
                 }
 
-                var hasAutoProxy = HasAutoProxy(typeSymbol, autoProxyAttributeSymbol);
-                var canUseAutoProxy = hasAutoProxy && AutoProxyEligibility.Analyze(typeSymbol, compilation).CanGenerate;
+                var analysis = HasAutoProxy(typeSymbol, autoProxyAttributeSymbol) ? AutoProxyEligibility.Analyze(typeSymbol, compilation) : null;
+                var canUseAutoProxy = analysis is { CanGenerate: true };
                 GeneratedTypeNameCollisionDetector.CollectNamespaces(usingNamespaces, importedNamespaceSymbols, typeSymbol);
 
-                // 如果服务类本身带有 [AutoProxy]，则注册时使用生成的 *Proxy 类型
+                // 只在包含追踪行为时准备第二个实现，关闭追踪后纯追踪服务直接使用原类
                 var implInfo = canUseAutoProxy
                     ? GetProxyDisplay(typeSymbol)
                     : GetDisplay(typeSymbol);
+                DisplayInfo? withoutTrace = null;
+                if (analysis is { CanGenerate: true, HasTrace: true })
+                    withoutTrace = analysis.HasOtherBehaviors ? GetProxyDisplay(typeSymbol, withoutTrace: true) : GetDisplay(typeSymbol);
 
                 if (selectedServiceType is not null)
                 {
@@ -299,7 +302,7 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
                 AddNamespace(usingNamespaces, serviceInfo?.Namespace);
                 AddNamespace(usingNamespaces, implInfo.Namespace);
 
-                registrationInfos.Add(new RegistrationInfo(lifetime, keyExpr, implInfo, serviceInfo));
+                registrationInfos.Add(new RegistrationInfo(lifetime, keyExpr, implInfo, serviceInfo, withoutTrace));
             }
 
             var generatedNamespaceSymbol = GeneratedTypeNameCollisionDetector.FindNamespace(compilation.GlobalNamespace, GeneratedNamespaceName);
@@ -324,7 +327,18 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
                         : info.Service.OpenGenericMinimalTypeof;
 
                 var call = BuildRegistrationCall(info.Lifetime, info.KeyExpr, serviceDisplay, implDisplay, serviceTypeof, implTypeof);
-                registrations.Append("        ").AppendLine(call);
+                if (info.WithoutTrace is { } withoutTrace)
+                {
+                    var disabledCall = BuildRegistrationCall(info.Lifetime, info.KeyExpr, serviceDisplay, withoutTrace.Full, serviceTypeof, withoutTrace.OpenGenericFullTypeof);
+                    registrations.AppendLine("        if (traceBusinessMethods)");
+                    registrations.Append("            ").AppendLine(call);
+                    registrations.AppendLine("        else");
+                    registrations.Append("            ").AppendLine(disabledCall);
+                }
+                else
+                {
+                    registrations.Append("        ").AppendLine(call);
+                }
             }
 
             var assemblyName = compilation.AssemblyName ?? "Assembly";
@@ -370,7 +384,7 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
                 // 每个项目统一生成自己的 Add{Assembly}RegisterServices 扩展方法
                 sb.Append("    public static IServiceCollection ")
                   .Append(methodName)
-                  .AppendLine("(this IServiceCollection services)");
+                  .AppendLine("(this IServiceCollection services, bool traceBusinessMethods = false)");
                 sb.AppendLine("    {");
                 sb.Append(registrations);
                 sb.AppendLine("        return services;");
@@ -388,8 +402,8 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
                     methodNamesToInvoke.Add(methodName);
                 }
 
-                methodNamesToInvoke.AddRange(ServiceRegistrationAggregation.FindReferencedRegistrationMethods(compilation, servicesSymbol, "RegisterServices_"));
-                ServiceRegistrationAggregation.AppendBatchMethod(sb, "BatchRegisterServices", methodNamesToInvoke);
+                methodNamesToInvoke.AddRange(ServiceRegistrationAggregation.FindReferencedRegistrationMethods(compilation, servicesSymbol, "RegisterServices_", passBusinessTracing: true));
+                ServiceRegistrationAggregation.AppendBatchMethod(sb, "BatchRegisterServices", methodNamesToInvoke, passBusinessTracing: true);
             }
 
             sb.AppendLine("}");
@@ -609,15 +623,17 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
     /// 构建生成代理类型的短名称与完整名称信息
     /// </summary>
     /// <param name="typeSymbol">代理对应的原始类型</param>
+    /// <param name="withoutTrace">是否选择剔除业务追踪后的实现</param>
     /// <returns>代理类型名称显示信息</returns>
-    private static DisplayInfo GetProxyDisplay(INamedTypeSymbol typeSymbol)
+    private static DisplayInfo GetProxyDisplay(INamedTypeSymbol typeSymbol, bool withoutTrace = false)
     {
+
         // AutoProxy 场景下的代理类型名称和命名空间
         var proxyNs = typeSymbol.ContainingNamespace is { IsGlobalNamespace: true }
             ? "NetEngine.Generated"
             : typeSymbol.ContainingNamespace.ToDisplayString();
 
-        var proxyTypeName = AutoProxyEligibility.GetProxyTypeName(typeSymbol);
+        var proxyTypeName = AutoProxyEligibility.GetProxyTypeName(typeSymbol, withoutTrace);
         var minimal = proxyTypeName;
         var full = $"global::{proxyNs}.{proxyTypeName}";
         var genericArity = GetAllTypeParameterCount(typeSymbol);
@@ -629,6 +645,7 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
             : null;
 
         return new DisplayInfo(minimal, full, proxyNs, openGenericMinimalTypeof, openGenericFullTypeof, typeSymbol, proxyTypeName, genericArity, isGeneratedType: true);
+
     }
 
 
@@ -891,14 +908,24 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
     }
 
 
+    /// <summary>
+    /// 记录服务注册元数据以及随启动配置选择的实现
+    /// </summary>
     private sealed class RegistrationInfo
     {
-        public RegistrationInfo(string lifetime, string? keyExpr, DisplayInfo impl, DisplayInfo? service)
+
+        /// <summary>
+        /// 保存同一服务两种执行路径共用的生命周期、键与契约
+        /// </summary>
+        public RegistrationInfo(string lifetime, string? keyExpr, DisplayInfo impl, DisplayInfo? service, DisplayInfo? withoutTrace)
         {
+
             Lifetime = lifetime;
             KeyExpr = keyExpr;
             Impl = impl;
             Service = service;
+            WithoutTrace = withoutTrace;
+
         }
 
         public string Lifetime { get; }
@@ -908,6 +935,13 @@ public sealed class RegisterServiceGenerator : IIncrementalGenerator
         public DisplayInfo Impl { get; }
 
         public DisplayInfo? Service { get; }
+
+
+        /// <summary>
+        /// 关闭追踪时应注册的实现，空值表示注册实现不受追踪配置影响
+        /// </summary>
+        public DisplayInfo? WithoutTrace { get; }
+
     }
 
 

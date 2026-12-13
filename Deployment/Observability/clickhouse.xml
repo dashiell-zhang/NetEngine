@@ -1,0 +1,35 @@
+<clickhouse>
+  <logger>
+    <level>warning</level>
+    <console>true</console>
+  </logger>
+  <zookeeper>
+    <node>
+      <host>keeper</host>
+      <port>9181</port>
+    </node>
+  </zookeeper>
+  <remote_servers replace="true">
+    <cluster>
+      <shard>
+        <replica>
+          <host>clickhouse</host>
+          <port>9000</port>
+        </replica>
+      </shard>
+    </cluster>
+  </remote_servers>
+  <macros>
+    <shard>01</shard>
+    <replica>01</replica>
+  </macros>
+  <background_schedule_pool_size>32</background_schedule_pool_size>
+  <max_server_memory_usage>3221225472</max_server_memory_usage>
+  <mark_cache_size>268435456</mark_cache_size>
+  <query_log remove="true" />
+  <query_thread_log remove="true" />
+  <query_views_log remove="true" />
+  <trace_log remove="true" />
+  <metric_log remove="true" />
+  <asynchronous_metric_log remove="true" />
+</clickhouse>

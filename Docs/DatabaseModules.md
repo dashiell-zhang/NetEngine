@@ -1,27 +1,31 @@
 # 业务模块与数据库接入
 
-每个业务模块拥有自己的实体、写上下文、读上下文和数据库。宿主可以组合多个模块，但模块间只通过普通请求和结果契约交互，不传递 EF 实体、IQueryable、连接或事务
+**解决什么问题**　一个宿主同时访问多个业务库时，需要明确每张表归谁管理、一次写入使用哪个数据库、哪些变更能一起提交。每个模块通过自己的上下文绑定数据库，模块间只传递请求和结果，避免跨模块传递 EF 实体、查询对象或事务。
+
+**场景示例**　假设订单和会员分库存储，下单成功后要给会员加积分。订单模块在同一事务内保存订单和积分任务。提交后，Worker 再调用会员模块的接口增加积分。会员模块按订单号识别重复请求，避免任务重试时多次加分。
 
 ## 存储归属
 
 | 模型 | 所属项目 | 表和迁移归属 |
 |---|---|---|
 | 业务模型 | 模块 Repository | 本模块业务表 |
-| QueueTask、TaskSetting | `QueueTask.Database` | 接入模块的业务库和迁移 |
+| QueueTask、QueueTaskTrace、TaskSetting | `QueueTask.Database` | 接入模块的业务库和迁移 |
 | Log | `Logger.Database` | `LogDatabaseContext` |
-| EventBusStream、EventBusMessage | `EventBus.Database` | `EventBusDatabaseContext` |
+| EventBusStream、EventBusMessage、EventBusTrace | `EventBus.Database` | `EventBusDatabaseContext` |
 
 `Infrastructure/Repository.Core` 提供 CD、CUD、基础上下文、PostgreSQL 分区保存适配、维护及连接检查。它不包含具体业务实体，当前只支持 EF Core 与 PostgreSQL。CD 是 CLR 公共基类，不要单独将它加入 EF 实体模型
 
 日志和事件可以与业务共用物理数据库，也可部署到独立数据库，各自管理自己的表集合。读上下文复用本模块写模型，不建立自己的迁移集合。修改连接不会创建或搬迁表和数据
 
-多个业务上下文映射到同库、同 schema、同名 QueueTask 和 TaskSetting 表时，会共享这套任务存储。独立业务使用不同任务名称，接受管理查询能看到双方任务，并由一个明确的迁移入口管理共享物理表。不同上下文不会因此自动共享事务，详见 [架构图中的任务存储关系](ArchitectureDiagrams.md#43-多个上下文的目标选择)
+多个业务上下文指向同一数据库、同一 schema 中的同名任务表时，会共享存储，管理查询也能看到其他模块的任务。请使用不同的任务名称，并指定唯一的迁移入口。各上下文仍需分别管理事务，详见[任务存储关系](ArchitectureDiagrams.md#43-多个上下文的目标选择)。
+
+启用[跨进程追踪](Observability.md#接通队列与广播)时，队列使用业务库的 `QueueTaskTrace`，数据库广播使用事件库的 `EventBusTrace`。Redis 广播沿用 Stream 字段，日志库无需附表。
 
 ## 模块上下文
 
 写上下文可以继承 `Repository.Core.Bases.RepositoryDbContext`，直接声明自己的 `DbSet<T>`，并在 `OnModelCreating` 中调用本项目生成的映射。生成器会识别引用程序集内的实体，例如 QueueTask 和 TaskSetting
 
-接入任务能力时，需要声明 `DbSet<QueueTask.Database.Models.QueueTask>`、`DbSet<QueueTask.Database.Models.TaskSetting>`，并调用 `modelBuilder.ConfigureQueueTasks()`。保留生成的软删除映射。TaskSetting 保存操作人 ID，由应用解释其身份，不建立指向模块 User 表的公共导航
+接入任务能力时，需要声明 `DbSet<QueueTask.Database.Models.QueueTask>`、`DbSet<QueueTask.Database.Models.QueueTaskTrace>`、`DbSet<QueueTask.Database.Models.TaskSetting>`，并调用 `modelBuilder.ConfigureQueueTasks()`。保留生成的软删除映射。TaskSetting 保存操作人 ID，由应用解释其身份，不建立指向模块 User 表的公共导航
 
 读上下文派生自对应写上下文，通过独立具体类型注册。不要让两个模块共用一个会动态换库的上下文类型
 
@@ -38,6 +42,14 @@ services.AddPostgreSqlContext<OrderReadDatabaseContext>(orderReadConnection,
     readOnly: true, snapshot: snapshot, migrationHistoryTable: "__EFMigrationsHistory_Order");
 services.AddQueueTaskDatabase<OrderDatabaseContext>();
 services.AddPartitionMaintenance<OrderDatabaseContext>("Orders.Production");
+```
+
+接入 [OpenTelemetry](Observability.md#新宿主接入) 后，用下面的调用替换上例中无参的队列注册。同一个上下文首次注册时就确定追踪策略，后续调用不会覆盖它。任务宿主应先配置模块队列，再[注册执行器](TaskService.md#任务追踪与指标)。
+
+```csharp
+services.AddQueueTaskDatabase<OrderDatabaseContext>(
+    tracing: telemetry.TraceQueue,
+    propagateContext: telemetry.Tracing.QueueTask.PropagateContext);
 ```
 
 写入分区的上下文必须配置本目标的分区快照；加载失败会阻止启动。仅普通表的模块可不启用分区保存扩展。只读查询不需要为此探测主库；模板业务读上下文复用对应写库快照，日志查询入口不加载快照

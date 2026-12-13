@@ -25,6 +25,8 @@ internal static class AutoProxyEligibility
 
     private const string LoggingBehaviorMetadataName = "SourceGenerator.Runtime.Pipeline.Behaviors.LoggingBehavior";
 
+    internal const string TraceBehaviorMetadataName = "SourceGenerator.Runtime.Pipeline.Behaviors.TraceBehavior";
+
     private const string RetryBehaviorMetadataName = "SourceGenerator.Runtime.Pipeline.Behaviors.RetryBehavior";
 
     private const string SetsRequiredMembersAttributeMetadataName = "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute";
@@ -197,11 +199,12 @@ internal static class AutoProxyEligibility
     /// 获取目标类型对应的代理类型名称
     /// </summary>
     /// <param name="type">被代理的目标类型</param>
+    /// <param name="withoutTrace">是否生成移除业务追踪后的代理</param>
     /// <returns>不会与同命名空间现有类型或其他嵌套代理冲突的名称</returns>
-    public static string GetProxyTypeName(INamedTypeSymbol type)
+    public static string GetProxyTypeName(INamedTypeSymbol type, bool withoutTrace = false)
     {
 
-        var conventionalName = type.Name + "_Proxy";
+        var conventionalName = type.Name + (withoutTrace ? "_ProxyWithoutTrace" : "_Proxy");
         var genericArity = GetLiftedTypeParameterCount(type);
         var hasDeclaredCollision = type.ContainingNamespace.GetTypeMembers(conventionalName, genericArity).Length > 0;
 
@@ -278,6 +281,15 @@ internal static class AutoProxyEligibility
 
 
     /// <summary>
+    /// 识别在服务注册阶段按宿主配置选择的业务追踪行为
+    /// </summary>
+    public static bool IsTraceBehavior(AttributeData attribute)
+        => TryGetProxyBehaviorTypes(attribute, out var behaviorType, out _)
+           && behaviorType is not null
+           && IsType(behaviorType, TraceBehaviorMetadataName);
+
+
+    /// <summary>
     /// 判断代理行为特性是否需要使用参数生成缓存键或锁键
     /// </summary>
     /// <param name="attribute">待检查的代理行为特性</param>
@@ -304,6 +316,7 @@ internal static class AutoProxyEligibility
 
         return !IsType(behaviorType, CacheableBehaviorMetadataName)
                && !IsType(behaviorType, RetryBehaviorMetadataName)
+               && !IsType(behaviorType, TraceBehaviorMetadataName)
                && !IsType(behaviorType, ConcurrencyLimitBehaviorMetadataName);
 
     }
@@ -1814,209 +1827,5 @@ internal static class AutoProxyEligibility
         => string.Equals(type.ContainingNamespace.ToDisplayString(), namespaceName, System.StringComparison.Ordinal)
            && string.Equals(type.Name, typeName, System.StringComparison.Ordinal)
            && (!arity.HasValue || type.Arity == arity.Value);
-
-}
-
-
-/// <summary>
-/// 保存目标类型一次性代理生成分析结果
-/// </summary>
-internal sealed class AutoProxyAnalysisResult
-{
-
-    /// <summary>
-    /// 目标类型合法性检查结果
-    /// </summary>
-    public AutoProxyValidationResult Validation { get; }
-
-
-    /// <summary>
-    /// 需要生成派生重写的方法及其接口与实现行为
-    /// </summary>
-    public IReadOnlyList<(IMethodSymbol Method, IReadOnlyList<AttributeData> Behaviors)> EffectiveProxyMethods { get; }
-
-
-    /// <summary>
-    /// 包含引用参数的异步方法
-    /// </summary>
-    public IReadOnlyList<IMethodSymbol> UnsupportedAsyncByRefMethods { get; }
-
-
-    /// <summary>
-    /// 包含指针签名的方法
-    /// </summary>
-    public IReadOnlyList<IMethodSymbol> UnsupportedPointerMethods { get; }
-
-
-    /// <summary>
-    /// 包含引用结构返回值的方法
-    /// </summary>
-    public IReadOnlyList<IMethodSymbol> UnsupportedRefLikeReturnMethods { get; }
-
-
-    /// <summary>
-    /// 无法安全代理的接口默认实现方法
-    /// </summary>
-    public IReadOnlyList<IMethodSymbol> UnsupportedDefaultInterfaceMethods { get; }
-
-
-    /// <summary>
-    /// 无法在实际代理路径执行的行为特性
-    /// </summary>
-    public IReadOnlyList<UnsupportedProxyBehaviorResult> UnsupportedProxyBehaviors { get; }
-
-
-    /// <summary>
-    /// 是否能够生成完整可编译的代理
-    /// </summary>
-    public bool CanGenerate => Validation.CanGenerate
-                               && UnsupportedAsyncByRefMethods.Count == 0
-                               && UnsupportedPointerMethods.Count == 0
-                               && UnsupportedRefLikeReturnMethods.Count == 0
-                               && UnsupportedDefaultInterfaceMethods.Count == 0
-                               && UnsupportedProxyBehaviors.Count == 0;
-
-
-    /// <summary>
-    /// 使用非法目标类型检查结果创建空分析结果
-    /// </summary>
-    /// <param name="validation">目标类型合法性检查结果</param>
-    public AutoProxyAnalysisResult(AutoProxyValidationResult validation)
-    {
-
-        Validation = validation;
-        EffectiveProxyMethods = System.Array.Empty<(IMethodSymbol, IReadOnlyList<AttributeData>)>();
-        UnsupportedAsyncByRefMethods = System.Array.Empty<IMethodSymbol>();
-        UnsupportedPointerMethods = System.Array.Empty<IMethodSymbol>();
-        UnsupportedRefLikeReturnMethods = System.Array.Empty<IMethodSymbol>();
-        UnsupportedDefaultInterfaceMethods = System.Array.Empty<IMethodSymbol>();
-        UnsupportedProxyBehaviors = System.Array.Empty<UnsupportedProxyBehaviorResult>();
-
-    }
-
-
-    /// <summary>
-    /// 使用目标类型及方法分析结果创建完整分析结果
-    /// </summary>
-    /// <param name="validation">目标类型合法性检查结果</param>
-    /// <param name="effectiveProxyMethods">需要生成派生重写的方法及其接口与实现行为</param>
-    /// <param name="unsupportedAsyncByRefMethods">包含引用参数的异步方法</param>
-    /// <param name="unsupportedPointerMethods">包含指针签名的方法</param>
-    /// <param name="unsupportedRefLikeReturnMethods">包含引用结构返回值的方法</param>
-    /// <param name="unsupportedDefaultInterfaceMethods">无法安全代理的接口默认实现方法</param>
-    /// <param name="unsupportedProxyBehaviors">无法在实际代理路径执行的行为特性</param>
-    public AutoProxyAnalysisResult(AutoProxyValidationResult validation, IReadOnlyList<(IMethodSymbol Method, IReadOnlyList<AttributeData> Behaviors)> effectiveProxyMethods, IReadOnlyList<IMethodSymbol> unsupportedAsyncByRefMethods, IReadOnlyList<IMethodSymbol> unsupportedPointerMethods, IReadOnlyList<IMethodSymbol> unsupportedRefLikeReturnMethods, IReadOnlyList<IMethodSymbol> unsupportedDefaultInterfaceMethods, IReadOnlyList<UnsupportedProxyBehaviorResult> unsupportedProxyBehaviors)
-    {
-
-        Validation = validation;
-        EffectiveProxyMethods = effectiveProxyMethods;
-        UnsupportedAsyncByRefMethods = unsupportedAsyncByRefMethods;
-        UnsupportedPointerMethods = unsupportedPointerMethods;
-        UnsupportedRefLikeReturnMethods = unsupportedRefLikeReturnMethods;
-        UnsupportedDefaultInterfaceMethods = unsupportedDefaultInterfaceMethods;
-        UnsupportedProxyBehaviors = unsupportedProxyBehaviors;
-
-    }
-
-}
-
-
-/// <summary>
-/// 表示无法在实际代理路径执行的行为特性
-/// </summary>
-internal readonly struct UnsupportedProxyBehaviorResult
-{
-
-    /// <summary>
-    /// 行为所在方法
-    /// </summary>
-    public IMethodSymbol Method { get; }
-
-
-    /// <summary>
-    /// 代理行为特性
-    /// </summary>
-    public AttributeData Attribute { get; }
-
-
-    /// <summary>
-    /// 代理行为名称
-    /// </summary>
-    public string BehaviorName { get; }
-
-
-    /// <summary>
-    /// 不兼容原因
-    /// </summary>
-    public string Reason { get; }
-
-
-    /// <summary>
-    /// 创建不兼容代理行为检查结果
-    /// </summary>
-    /// <param name="method">行为所在方法</param>
-    /// <param name="attribute">代理行为特性</param>
-    /// <param name="behaviorName">代理行为名称</param>
-    /// <param name="reason">不兼容原因</param>
-    public UnsupportedProxyBehaviorResult(IMethodSymbol method, AttributeData attribute, string behaviorName, string reason)
-    {
-
-        Method = method;
-        Attribute = attribute;
-        BehaviorName = behaviorName;
-        Reason = reason;
-
-    }
-
-}
-
-
-/// <summary>
-/// 表示 AutoProxy 目标类型合法性检查结果
-/// </summary>
-internal readonly struct AutoProxyValidationResult
-{
-
-    /// <summary>
-    /// 是否可以生成代理
-    /// </summary>
-    public bool CanGenerate { get; }
-
-
-    /// <summary>
-    /// 不能生成代理时的原因
-    /// </summary>
-    public string? Reason { get; }
-
-
-    /// <summary>
-    /// 使用合法性状态和失败原因创建检查结果
-    /// </summary>
-    /// <param name="canGenerate">是否可以生成代理</param>
-    /// <param name="reason">不能生成代理时的原因</param>
-    private AutoProxyValidationResult(bool canGenerate, string? reason)
-    {
-
-        CanGenerate = canGenerate;
-        Reason = reason;
-
-    }
-
-
-    /// <summary>
-    /// 创建合法检查结果
-    /// </summary>
-    /// <returns>合法检查结果</returns>
-    public static AutoProxyValidationResult Valid()
-        => new(true, null);
-
-
-    /// <summary>
-    /// 创建非法检查结果
-    /// </summary>
-    /// <param name="reason">不能生成代理时的原因</param>
-    /// <returns>非法检查结果</returns>
-    public static AutoProxyValidationResult Invalid(string reason)
-        => new(false, reason);
 
 }

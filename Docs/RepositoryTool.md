@@ -1,6 +1,10 @@
 # 数据库工具
 
-`Repository.Tool` 提供 JSON 索引差异 SQL 和 EF Core 设计时入口。直接运行时，在控制台按序号选择要检查的数据库上下文
+**解决什么问题**　实体或索引声明改动后，需要确认哪些变更应该应用到哪个数据库。`Repository.Tool` 提供 EF Core 迁移的设计时入口，也能对比模型声明和数据库中已有的 JSON 索引。
+
+**场景示例**　已有业务库要接入队列追踪。选择 `Business` 对应的写上下文，基于原有迁移快照生成增量脚本，核对是否只新增 [QueueTaskTrace 及其索引](#追踪附表)。如果脚本还包含创建已有业务表的语句，先检查迁移基线再执行。
+
+直接运行工具时，控制台菜单用于选择要检查 JSON 索引的数据库上下文。生成和应用 EF Core 迁移的命令见 [EF Core 迁移](#ef-core-迁移)。
 
 ## 项目目录
 
@@ -33,7 +37,23 @@
 | `Logger.Database.Persistence.LogDatabaseContext` | `Init2` | `Migrations/LogDatabase` | `__EFMigrationsHistory_Log` |
 | `EventBus.Database.Persistence.EventBusDatabaseContext` | `Init3` | `Migrations/EventBusDatabase` | `__EFMigrationsHistory_EventBus` |
 
-当前模板未包含迁移文件或模型快照。首次初始化空数据库时，先为所需上下文生成初始迁移，再应用到数据库。迁移依靠上下文关联隔离，目录本身不代表隔离。读上下文没有迁移工厂。QueueTask 和 TaskSetting 随其所属业务模型迁移
+当前模板未包含迁移文件或模型快照。首次初始化空数据库时，先为所需上下文生成初始迁移，再应用到数据库。迁移依靠上下文关联隔离，目录本身不代表隔离。读上下文没有迁移工厂。QueueTask、QueueTaskTrace 和 TaskSetting 随其所属业务模型迁移
+
+### 追踪附表
+
+[OpenTelemetry](Observability.md#接通队列与广播) 的开关控制运行时是否访问附表。设计时模型始终包含附表，宿主启动不会自动建表。
+
+| 用途 | 工具连接与写上下文 | 附表与主键来源 |
+|---|---|---|
+| [队列任务](TaskService.md#任务追踪与指标) | `Business` / `Repository.DatabaseContext` | `QueueTaskTrace.Id = QueueTask.Id` |
+| [数据库广播](EventBus.md#广播追踪) | `EventBus` / `EventBusDatabaseContext` | `EventBusTrace.Id = EventBusMessage.Id` |
+
+两表均继承 `CD`，沿用创建时间、删除时间、索引和 `xmin` 并发标记。只额外保存 `TraceParent`（必填，最长 256 个字符）和 `TraceState`（可空，最长 512 个字符）。
+
+- **空数据库**按所需上下文生成初始迁移即可，附表随模型一起创建。
+- **已有数据库**先核对迁移快照和实际表结构。单独接入追踪时，增量脚本应只新增对应附表及其主键和索引。如果脚本还会创建已有主表，先检查迁移基线，避免直接执行全量建库脚本。
+
+日志库无需调整。Redis 广播无需事件库迁移，队列传播仍按所属业务库单独准备。
 
 ### Visual Studio 程序包管理控制台
 

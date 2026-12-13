@@ -4,14 +4,16 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
 using System.Reflection;
-
+using TaskService.Core.Diagnostics;
+using TaskService.Core.Models;
+using TaskService.Core.Tasks;
 
 namespace TaskService.Core.ScheduleTask;
 
 /// <summary>
 /// 执行所选模块的定时任务并等待动态加入的带参实例
 /// </summary>
-internal class ScheduleTaskBackgroundService(IServiceProvider serviceProvider, ILogger<ScheduleTaskBackgroundService> logger) : BackgroundService
+internal class ScheduleTaskBackgroundService(IServiceProvider serviceProvider, ILogger<ScheduleTaskBackgroundService> logger, TaskWorkerSelection selection) : BackgroundService
 {
     private static readonly TimeSpan ScheduleGraceWindow = TimeSpan.FromMilliseconds(256);
     private static readonly TimeSpan SchedulePollInterval = TimeSpan.FromMilliseconds(128);
@@ -123,8 +125,14 @@ internal class ScheduleTaskBackgroundService(IServiceProvider serviceProvider, I
     /// </summary>
     private async Task RunActionAsync(ScheduleTaskInfo scheduleTaskInfo, string key)
     {
+        TaskExecution? execution = null;
         try
         {
+            if (selection.TraceScheduleTasks || selection.MeasureScheduleTasks)
+            {
+                execution = new TaskExecution(scheduleTaskInfo.TemplateName ?? scheduleTaskInfo.Name, selection.TraceScheduleTasks, selection.MeasureScheduleTasks);
+            }
+
             await using var scope = serviceProvider.CreateAsyncScope();
 
             Type serviceType = scheduleTaskInfo.Method.DeclaringType!;
@@ -139,6 +147,7 @@ internal class ScheduleTaskBackgroundService(IServiceProvider serviceProvider, I
             {
                 if (scheduleTaskInfo.Parameter == null)
                 {
+                    execution?.Fail();
                     logger.LogError("{Method}方法要求有参数，但任务记录缺少参数", scheduleTaskInfo.Method);
                     return;
                 }
@@ -160,6 +169,7 @@ internal class ScheduleTaskBackgroundService(IServiceProvider serviceProvider, I
         }
         catch (Exception ex)
         {
+            execution?.Fail(ex);
             var errorLog = new
             {
                 ex?.Source,
@@ -180,6 +190,7 @@ internal class ScheduleTaskBackgroundService(IServiceProvider serviceProvider, I
             {
                 skipIfRunningSet.TryRemove(scheduleTaskInfo.Name, out _);
             }
+            execution?.Dispose();
         }
 
     }

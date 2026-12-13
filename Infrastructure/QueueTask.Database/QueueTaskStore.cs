@@ -5,19 +5,38 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using QueueTask.Database.Models;
+using QueueTask.Database.Tracing;
+using System.Diagnostics;
 
 namespace QueueTask.Database;
 
 /// <summary>
 /// 在所选业务库执行任务领取、续租、完成和失败处理
 /// </summary>
-public sealed partial class QueueTaskStore<TContext>(IDbContextFactory<TContext> dbFactory, IdService idService) : IQueueTaskStore where TContext : DbContext
+public sealed partial class QueueTaskStore<TContext>(IDbContextFactory<TContext> dbFactory, IdService idService, QueueTaskTracing<TContext> tracing) : IQueueTaskStore where TContext : DbContext
 {
 
     /// <summary>
     /// 队列最大自动执行次数
     /// </summary>
     private const int MaxRetryCount = 3;
+
+
+    /// <summary>
+    /// 成功取得执行权后按需读取入队时的追踪来源，不覆盖重试任务的原始记录
+    /// </summary>
+    public async Task<ActivityContext> GetTraceParentAsync(long queueTaskId, CancellationToken cancellationToken = default)
+    {
+
+        if (tracing.Interceptor is null)
+        {
+            return default;
+        }
+
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        return await tracing.ReadParentAsync(db, queueTaskId, cancellationToken);
+
+    }
 
 
     /// <summary>
@@ -168,13 +187,18 @@ public sealed partial class QueueTaskStore<TContext>(IDbContextFactory<TContext>
         task.ChildSuccessTime = DateTimeOffset.UtcNow;
         if (task.CallbackName is not null)
         {
-            db.Set<Models.QueueTask>().Add(new Models.QueueTask
+            var callback = new Models.QueueTask
             {
                 Id = idService.GetId(),
                 Status = QueueTaskStatus.Pending,
                 Name = task.CallbackName,
                 Parameter = task.CallbackParameter
-            });
+            };
+            db.Set<Models.QueueTask>().Add(callback);
+            if (tracing.Enabled)
+            {
+                await tracing.CaptureCallbackAsync(db, callback, completedChildId is null ? null : task.Id, cancellationToken);
+            }
         }
 
         if (task.ParentTaskId is long parentId)

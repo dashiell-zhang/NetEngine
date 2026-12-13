@@ -343,6 +343,8 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
 
         private const string RetryOptionsMetadataName = "SourceGenerator.Runtime.Options.RetryOptions";
 
+        private const string TraceOptionsMetadataName = "SourceGenerator.Runtime.Options.TraceOptions";
+
         private const string ConcurrencyLimitOptionsMetadataName = "SourceGenerator.Runtime.Options.ConcurrencyLimitOptions";
 
         private const string CacheableOptionsMetadataName = "SourceGenerator.Runtime.Options.CacheableOptions";
@@ -445,12 +447,16 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
         /// <param name="analysis">目标类型的代理生成分析结果</param>
         public void Execute(SourceProductionContext context, INamedTypeSymbol type, AutoProxyAnalysisResult analysis)
         {
-            var src = GenerateDerivedProxy(type, analysis);
-            var hint = GetSafeHintName(type) + ".g.cs";
+
+            var src = GenerateDerivedProxy(type, analysis, withoutTrace: false);
+            var hint = GetSafeHintName(type);
             if (inheritedOverloadNames.Count > 0)
                 CheckInheritedBaseCalls(context, type, src);
 
-            context.AddSource(hint, src);
+            context.AddSource(hint + ".g.cs", src);
+            if (analysis.HasTrace && analysis.HasOtherBehaviors)
+                context.AddSource(hint + "WithoutTrace.g.cs", GenerateDerivedProxy(type, analysis, withoutTrace: true));
+
         }
 
 
@@ -482,9 +488,12 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
         /// </summary>
         /// <param name="cls">目标类型</param>
         /// <param name="analysis">目标类型的代理生成分析结果</param>
+        /// <param name="withoutTrace">是否只生成关闭追踪时保留的行为</param>
         /// <returns>生成的代理类源码</returns>
-        private string GenerateDerivedProxy(INamedTypeSymbol cls, AutoProxyAnalysisResult analysis)
+        private string GenerateDerivedProxy(INamedTypeSymbol cls, AutoProxyAnalysisResult analysis, bool withoutTrace)
         {
+
+            cachedBehaviorPipelineCount = 0;
             var ns = cls.ContainingNamespace.IsGlobalNamespace
                 ? "NetEngine.Generated"
                 : cls.ContainingNamespace.ToDisplayString();
@@ -494,7 +503,7 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
             // 使用包含和不包含 global:: 前缀的完全限定类型名
             var classFull = FormatType(cls).Replace("global::", string.Empty);
             var classLocal = FormatType(cls, ns);
-            var proxyName = AutoProxyEligibility.GetProxyTypeName(cls);
+            var proxyName = AutoProxyEligibility.GetProxyTypeName(cls, withoutTrace);
             var typeParamsDecl = BuildTypeParametersDecl(cls);
             var typeParamConstraints = BuildTypeParameterConstraints(GetAllTypeParameters(cls), ns);
 
@@ -593,11 +602,17 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
 
             foreach (var (method, behaviors) in analysis.EffectiveProxyMethods)
             {
-                AppendDerivedOverride(sb, cls, method, behaviors, classFull, ns);
+                // 先筛选行为再生成方法体，确保关闭追踪后不引入额外上下文或异步包装
+                var activeBehaviors = withoutTrace
+                    ? behaviors.Where(static attribute => !AutoProxyEligibility.IsTraceBehavior(attribute)).ToArray()
+                    : behaviors;
+                if (activeBehaviors.Count > 0)
+                    AppendDerivedOverride(sb, cls, method, activeBehaviors, classFull, ns);
             }
 
             sb.AppendLine("}");
             return sb.ToString();
+
         }
 
 
@@ -607,7 +622,8 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
         /// <param name="sb">目标源码构建器</param>
         /// <param name="method">被代理的异步流方法</param>
         /// <param name="itemType">异步流元素类型</param>
-        private void AppendAsyncStreamWrapper(StringBuilder sb, IMethodSymbol method, string itemType)
+        /// <param name="hasTrace">是否需要在枚举恢复时重新进入业务链路节点</param>
+        private void AppendAsyncStreamWrapper(StringBuilder sb, IMethodSymbol method, string itemType, bool hasTrace)
         {
 
             var sourceName = GetAvailableLocalName(method, "__sourceStream");
@@ -674,7 +690,16 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
             sb.AppendLine("                    {");
             sb.AppendLine("                        __capturedItems.Add(" + FormatFrameworkType("SourceGenerator.Runtime.Serialization.JsonUtil") + ".CreateSnapshotValue(__item));");
             sb.AppendLine("                    }");
-            sb.AppendLine("                    yield return __item;");
+            if (hasTrace)
+            {
+                // MoveNextAsync 和提前 DisposeAsync 都会从调用方的执行上下文恢复枚举
+                sb.AppendLine("                    try { yield return __item; }");
+                sb.AppendLine("                    finally { " + FormatFrameworkType(AutoProxyEligibility.TraceBehaviorMetadataName) + ".ResumeStream(__ctx); }");
+            }
+            else
+            {
+                sb.AppendLine("                    yield return __item;");
+            }
             sb.AppendLine("                }");
             sb.AppendLine("            }");
             sb.AppendLine("            finally");
@@ -840,7 +865,7 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
             var isByRefReturn = method.ReturnsByRef || method.ReturnsByRefReadonly;
             var hasByRefAny = isByRefReturn || method.Parameters.Any(p => p.RefKind != RefKind.None || p.Type.IsRefLikeType);
             var needsAsync = hasByRefAny && returnTypeInfo.IsAwaitable;
-            var behaviorSpecs = GetBehaviorSpecs(effectiveAttributes);
+            var behaviorSpecs = GetBehaviorSpecs(effectiveAttributes, targetType.Name + "." + method.Name);
             PrepareBehaviorPipeline(sb, behaviorSpecs, out var behaviorExpression, out var optionsSetters);
 
             var sigReturnType = method.ReturnsVoid
@@ -902,15 +927,16 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
         /// 从当前方法的有效特性中收集代理行为生成信息
         /// </summary>
         /// <param name="attributes">当前方法实际生效的特性列表</param>
+        /// <param name="defaultTraceName">编译期确定的默认追踪名称</param>
         /// <returns>按声明顺序排列的代理行为生成信息</returns>
-        private IReadOnlyList<ProxyBehaviorSpec> GetBehaviorSpecs(IEnumerable<AttributeData> attributes)
+        private IReadOnlyList<ProxyBehaviorSpec> GetBehaviorSpecs(IEnumerable<AttributeData> attributes, string defaultTraceName)
         {
 
             var behaviorSpecs = new List<ProxyBehaviorSpec>();
 
             foreach (var attribute in attributes)
             {
-                if (TryGetBehaviorSpec(attribute, out var behaviorSpec))
+                if (TryGetBehaviorSpec(attribute, defaultTraceName, out var behaviorSpec))
                     behaviorSpecs.Add(behaviorSpec);
             }
 
@@ -950,7 +976,7 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
             var allowReturnSerialization = hasReturnValue && IsAllowReturnSerialization(method, returnTypeInfo);
             var cancellationTokenExpression = returnTypeInfo.IsAsyncStream ? GetAvailableLocalName(method, "__contextCancellationToken") : GetCancellationTokenExpression(method) ?? "default";
 
-            contextBuilder.AppendLine("        var __ctx = new " + FormatFrameworkType("SourceGenerator.Runtime.Pipeline.InvocationContext") + " { Method = __logMethod, MethodKey = __methodKey, Args = __argsObj, ArgumentsKey = __argumentsKey, IsArgumentsKeyComplete = __isArgumentsKeyComplete, CancellationToken = " + cancellationTokenExpression + ", TraceId = " + FormatFrameworkType("System.Guid") + ".CreateVersion7(), HasReturnValue = " + (hasReturnValue ? "true" : "false") + ", AllowReturnSerialization = " + (allowReturnSerialization ? "true" : "false") + ", ServiceProvider = __sp, Logger = __logger, Behaviors = __behaviors };");
+            contextBuilder.AppendLine("        var __ctx = new " + FormatFrameworkType("SourceGenerator.Runtime.Pipeline.InvocationContext") + " { Method = __logMethod, MethodKey = __methodKey, Args = __argsObj, ArgumentsKey = __argumentsKey, IsArgumentsKeyComplete = __isArgumentsKeyComplete, CancellationToken = " + cancellationTokenExpression + ", InvocationId = " + FormatFrameworkType("System.Guid") + ".CreateVersion7(), HasReturnValue = " + (hasReturnValue ? "true" : "false") + ", AllowReturnSerialization = " + (allowReturnSerialization ? "true" : "false") + ", ServiceProvider = __sp, Logger = __logger, Behaviors = __behaviors };");
 
             if (optionsSetters.Count > 0)
                 contextBuilder.AppendLine("        " + string.Join("\n        ", optionsSetters));
@@ -965,7 +991,7 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
                 sb.AppendLine("        }");
             }
 
-            AppendProxyInvocation(sb, method, currentNamespace, returnTypeInfo, callExpression, requiresArgumentsSnapshot);
+            AppendProxyInvocation(sb, method, currentNamespace, returnTypeInfo, callExpression, requiresArgumentsSnapshot, effectiveAttributes.Any(AutoProxyEligibility.IsTraceBehavior));
             sb.AppendLine("    }").AppendLine().AppendLine();
 
         }
@@ -980,7 +1006,8 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
         /// <param name="returnTypeInfo">代理方法返回类型分析结果</param>
         /// <param name="callExpression">原始方法调用表达式</param>
         /// <param name="requiresArgumentsSnapshot">是否需要维护参数快照</param>
-        private void AppendProxyInvocation(StringBuilder sb, IMethodSymbol method, string currentNamespace, ProxyReturnTypeInfo returnTypeInfo, string callExpression, bool requiresArgumentsSnapshot)
+        /// <param name="hasTrace">该调用路径是否包含业务追踪</param>
+        private void AppendProxyInvocation(StringBuilder sb, IMethodSymbol method, string currentNamespace, ProxyReturnTypeInfo returnTypeInfo, string callExpression, bool requiresArgumentsSnapshot, bool hasTrace)
         {
 
             var isTask = returnTypeInfo.Kind == ProxyReturnTypeKind.Task;
@@ -1007,7 +1034,7 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
                 if (isAsyncEnumerable)
                 {
                     var itemType = FormatType(returnTypeInfo.StreamItemType!, currentNamespace);
-                    AppendAsyncStreamWrapper(sb, method, itemType);
+                    AppendAsyncStreamWrapper(sb, method, itemType, hasTrace);
                     sb.AppendLine("        return __streamWrapper(" + callExpression + ");");
                     return;
                 }
@@ -1034,7 +1061,7 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
                 else if (isTaskOfAsyncEnumerable)
                 {
                     var itemType = FormatType(returnTypeInfo.StreamItemType!, currentNamespace);
-                    AppendAsyncStreamWrapper(sb, method, itemType);
+                    AppendAsyncStreamWrapper(sb, method, itemType, hasTrace);
                     AppendAsyncStreamPreparationWrapper(sb, FormatType(returnTypeInfo.ResultType!, currentNamespace), callExpression, returnsValueTask: false);
                 }
                 else if (isGenericTask)
@@ -1060,7 +1087,7 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
                 else if (isValueTaskOfAsyncEnumerable)
                 {
                     var itemType = FormatType(returnTypeInfo.StreamItemType!, currentNamespace);
-                    AppendAsyncStreamWrapper(sb, method, itemType);
+                    AppendAsyncStreamWrapper(sb, method, itemType, hasTrace);
                     AppendAsyncStreamPreparationWrapper(sb, FormatType(returnTypeInfo.ResultType!, currentNamespace), callExpression, returnsValueTask: true);
                 }
                 else if (isValueTask)
@@ -1249,9 +1276,10 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
         /// 从行为特性中提取行为类型和可选配置初始化代码
         /// </summary>
         /// <param name="attribute">待解析的代理行为特性</param>
+        /// <param name="defaultTraceName">未配置节点名称时使用的类型名和方法名</param>
         /// <param name="behaviorSpec">解析得到的代理行为生成信息</param>
         /// <returns>如果特性声明了有效代理行为则返回 true</returns>
-        private bool TryGetBehaviorSpec(AttributeData attribute, out ProxyBehaviorSpec behaviorSpec)
+        private bool TryGetBehaviorSpec(AttributeData attribute, string defaultTraceName, out ProxyBehaviorSpec behaviorSpec)
         {
 
             behaviorSpec = default;
@@ -1266,14 +1294,19 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
             if (optionsTypeSymbol is not null)
             {
                 var assigns = new List<string>();
+                var isTraceOptions = IsCompilationType(optionsTypeSymbol, TraceOptionsMetadataName);
                 foreach (var kv in attribute.NamedArguments)
                 {
                     var propName = kv.Key;
+                    if (isTraceOptions && propName == "Name" && string.IsNullOrWhiteSpace(kv.Value.Value as string))
+                        continue;
                     var prop = AutoProxyEligibility.FindOptionsProperty(optionsTypeSymbol, propName);
                     if (prop is null) continue;
                     if (!AutoProxyEligibility.TryFormatAttributeArgument(kv.Value, out var lit)) continue;
                     assigns.Add(EscapeIdentifier(propName) + " = " + lit);
                 }
+                if (isTraceOptions && assigns.Count == 0)
+                    assigns.Add("Name = " + SymbolDisplay.FormatLiteral(defaultTraceName, quote: true));
                 optionsTypeName = FormatType(optionsTypeSymbol, string.Empty);
                 if (optionsTypeName.StartsWith("Options.", StringComparison.Ordinal))
                 {
@@ -1299,6 +1332,9 @@ public sealed class AutoProxyGenerator : IIncrementalGenerator
 
             if (IsCompilationType(behaviorType, LoggingBehaviorMetadataName))
                 return optionsType is null;
+
+            if (IsCompilationType(behaviorType, AutoProxyEligibility.TraceBehaviorMetadataName))
+                return optionsType is not null && IsCompilationType(optionsType, TraceOptionsMetadataName);
 
             if (IsCompilationType(behaviorType, RetryBehaviorMetadataName))
                 return optionsType is not null && IsCompilationType(optionsType, RetryOptionsMetadataName);

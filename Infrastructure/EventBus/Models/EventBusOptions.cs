@@ -1,26 +1,22 @@
-namespace EventBus;
-
-/// <summary>
-/// 选择宿主使用的事件存储后端
-/// </summary>
-public enum EventBusProvider
-{
-    /// <summary>
-    /// 使用 Redis Streams
-    /// </summary>
-    Redis,
-
-    /// <summary>
-    /// 使用 EF Core 关系数据库
-    /// </summary>
-    Database
-}
+namespace EventBus.Models;
 
 /// <summary>
 /// 配置广播范围、历史保留时间及读取与清理周期
 /// </summary>
 public sealed class EventBusOptions
 {
+
+    /// <summary>
+    /// 是否追踪每次发布与监听器调用
+    /// </summary>
+    internal bool TracingEnabled { get; set; }
+
+
+    /// <summary>
+    /// 是否通过当前后端传播发布者上下文，由宿主在启动时决定
+    /// </summary>
+    public bool PropagateContext { get; internal set; }
+
 
     /// <summary>
     /// 当前宿主选择的事件存储后端

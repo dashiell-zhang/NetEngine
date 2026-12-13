@@ -81,7 +81,7 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
         if (!ctx.IsArgumentsKeyComplete || ctx.ArgumentsKey is null)
         {
             if (ctx.Logger?.IsEnabled(LogLevel.Warning) == true)
-                ctx.Logger.LogWarning("Cache bypassed because arguments key is incomplete method={Method} traceId={TraceId}", ctx.Method, ctx.TraceId);
+                ctx.Logger.LogWarning("Cache bypassed because arguments key is incomplete method={Method} invocationId={InvocationId}", ctx.Method, ctx.InvocationId);
 
             return await next();
         }
@@ -90,7 +90,7 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
         var cacheKey = ComposeCacheKey(keyHash);
 
         ctx.CancellationToken.ThrowIfCancellationRequested();
-        var get = await TryGetAsync<T>(cacheSvc, cacheKey, ctx.Logger, ctx.Method, ctx.TraceId, ctx.CancellationToken);
+        var get = await TryGetAsync<T>(cacheSvc, cacheKey, ctx.Logger, ctx.Method, ctx.InvocationId, ctx.CancellationToken);
         if (get.hit) return get.value;
 
         var lockKey = ComposeLockKey(keyHash);
@@ -109,23 +109,23 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
         catch (Exception ex)
         {
             if (ctx.Logger?.IsEnabled(LogLevel.Warning) == true)
-                ctx.Logger.LogWarning("Cache stampede lock error method={Method} traceId={TraceId}: {ErrorMessage}", ctx.Method, ctx.TraceId, ex.Message);
+                ctx.Logger.LogWarning("Cache stampede lock error method={Method} invocationId={InvocationId}: {ErrorMessage}", ctx.Method, ctx.InvocationId, ex.Message);
 
-            return await ExecuteAndSetAsync(cacheSvc, next, cacheKey, cache, ctx.Logger, ctx.Method, ctx.TraceId, ctx.CancellationToken);
+            return await ExecuteAndSetAsync(cacheSvc, next, cacheKey, cache, ctx.Logger, ctx.Method, ctx.InvocationId, ctx.CancellationToken);
         }
 
-        var leaseRenewer = new DistributedLockLeaseRenewer(lockSvc, lockHandle, CacheLockExpiry, lockKey, ctx.Method, ctx.TraceId, ctx.Logger);
+        var leaseRenewer = new DistributedLockLeaseRenewer(lockSvc, lockHandle, CacheLockExpiry, lockKey, ctx.Method, ctx.InvocationId, ctx.Logger);
 
         try
         {
             if (ctx.Logger?.IsEnabled(LogLevel.Information) == true)
-                ctx.Logger.LogInformation("Cache stampede lock acquired method={Method} traceId={TraceId}", ctx.Method, ctx.TraceId);
+                ctx.Logger.LogInformation("Cache stampede lock acquired method={Method} invocationId={InvocationId}", ctx.Method, ctx.InvocationId);
 
             ctx.CancellationToken.ThrowIfCancellationRequested();
-            get = await TryGetAsync<T>(cacheSvc, cacheKey, ctx.Logger, ctx.Method, ctx.TraceId, ctx.CancellationToken);
+            get = await TryGetAsync<T>(cacheSvc, cacheKey, ctx.Logger, ctx.Method, ctx.InvocationId, ctx.CancellationToken);
             if (get.hit) return get.value;
 
-            return await ExecuteAndSetAsync(cacheSvc, next, cacheKey, cache, ctx.Logger, ctx.Method, ctx.TraceId, ctx.CancellationToken);
+            return await ExecuteAndSetAsync(cacheSvc, next, cacheKey, cache, ctx.Logger, ctx.Method, ctx.InvocationId, ctx.CancellationToken);
         }
         finally
         {
@@ -158,11 +158,11 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
             if (releaseError is null)
             {
                 if (ctx.Logger?.IsEnabled(LogLevel.Information) == true)
-                    ctx.Logger.LogInformation("Cache stampede lock released method={Method} traceId={TraceId}", ctx.Method, ctx.TraceId);
+                    ctx.Logger.LogInformation("Cache stampede lock released method={Method} invocationId={InvocationId}", ctx.Method, ctx.InvocationId);
             }
             else if (ctx.Logger?.IsEnabled(LogLevel.Error) == true)
             {
-                ctx.Logger.LogError(releaseError, "Cache stampede lock release error method={Method} traceId={TraceId}", ctx.Method, ctx.TraceId);
+                ctx.Logger.LogError(releaseError, "Cache stampede lock release error method={Method} invocationId={InvocationId}", ctx.Method, ctx.InvocationId);
             }
         }
         catch (Exception)
@@ -197,15 +197,15 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
     /// <param name="cache">缓存行为配置</param>
     /// <param name="logger">调用日志记录器</param>
     /// <param name="method">调用方法名称</param>
-    /// <param name="traceId">调用跟踪标识</param>
+    /// <param name="invocationId">代理调用标识</param>
     /// <param name="cancellationToken">调用取消令牌</param>
     /// <returns>业务方法返回结果</returns>
-    private static async ValueTask<T> ExecuteAndSetAsync<T>(IDistributedCache cacheSvc, Func<ValueTask<T>> next, string cacheKey, Options.CacheableOptions cache, ILogger? logger, string method, Guid traceId, CancellationToken cancellationToken)
+    private static async ValueTask<T> ExecuteAndSetAsync<T>(IDistributedCache cacheSvc, Func<ValueTask<T>> next, string cacheKey, Options.CacheableOptions cache, ILogger? logger, string method, Guid invocationId, CancellationToken cancellationToken)
     {
 
         cancellationToken.ThrowIfCancellationRequested();
         var result = await next();
-        await SetAsync(cacheSvc, cacheKey, cache, logger, method, traceId, result, cancellationToken);
+        await SetAsync(cacheSvc, cacheKey, cache, logger, method, invocationId, result, cancellationToken);
         return result;
 
     }
@@ -214,7 +214,7 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
     /// <summary>
     /// 尝试从分布式缓存中读取结果 返回是否命中及对应值
     /// </summary>
-    private static async Task<(bool hit, T value)> TryGetAsync<T>(IDistributedCache cacheSvc, string cacheKey, ILogger? logger, string method, Guid traceId, CancellationToken cancellationToken)
+    private static async Task<(bool hit, T value)> TryGetAsync<T>(IDistributedCache cacheSvc, string cacheKey, ILogger? logger, string method, Guid invocationId, CancellationToken cancellationToken)
     {
 
         try
@@ -225,7 +225,7 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
             var result = JsonSerializer.Deserialize<T>(json, JsonUtil.JsonOpts);
 
             if (logger?.IsEnabled(LogLevel.Information) == true)
-                logger.LogInformation("Cache hit method={Method} traceId={TraceId}", method, traceId);
+                logger.LogInformation("Cache hit method={Method} invocationId={InvocationId}", method, invocationId);
 
             return (true, result!);
         }
@@ -236,7 +236,7 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
         catch (Exception ex)
         {
             if (logger?.IsEnabled(LogLevel.Information) == true)
-                logger.LogInformation("Cache read error method={Method} traceId={TraceId}: {ErrorMessage}", method, traceId, ex.Message);
+                logger.LogInformation("Cache read error method={Method} invocationId={InvocationId}: {ErrorMessage}", method, invocationId, ex.Message);
             
             return (false, default!);
         }
@@ -252,16 +252,16 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
     /// <param name="cache">缓存行为配置</param>
     /// <param name="logger">调用日志记录器</param>
     /// <param name="method">调用方法名称</param>
-    /// <param name="traceId">调用跟踪标识</param>
+    /// <param name="invocationId">代理调用标识</param>
     /// <param name="value">业务方法返回结果</param>
     /// <param name="cancellationToken">调用取消令牌</param>
-    private static async Task SetAsync<T>(IDistributedCache cacheSvc, string cacheKey, Options.CacheableOptions cache, ILogger? logger, string method, Guid traceId, T value, CancellationToken cancellationToken)
+    private static async Task SetAsync<T>(IDistributedCache cacheSvc, string cacheKey, Options.CacheableOptions cache, ILogger? logger, string method, Guid invocationId, T value, CancellationToken cancellationToken)
     {
 
         if (cancellationToken.IsCancellationRequested)
         {
             if (logger?.IsEnabled(LogLevel.Information) == true)
-                logger.LogInformation("Cache write skipped because request was canceled after method completed method={Method} traceId={TraceId}", method, traceId);
+                logger.LogInformation("Cache write skipped because request was canceled after method completed method={Method} invocationId={InvocationId}", method, invocationId);
 
             return;
         }
@@ -275,7 +275,7 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
             }, cancellationToken);
 
             if (logger?.IsEnabled(LogLevel.Information) == true)
-                logger.LogInformation("Cache set method={Method} traceId={TraceId} ttl={TtlSeconds}", method, traceId, cache.TtlSeconds);
+                logger.LogInformation("Cache set method={Method} invocationId={InvocationId} ttl={TtlSeconds}", method, invocationId, cache.TtlSeconds);
         }
         catch (UncacheableSequenceException)
         {
@@ -284,12 +284,12 @@ public sealed class CacheableBehavior : IInvocationAsyncBehavior
         catch (OperationCanceledException)
         {
             if (logger?.IsEnabled(LogLevel.Information) == true)
-                logger.LogInformation("Cache write canceled after method completed method={Method} traceId={TraceId}", method, traceId);
+                logger.LogInformation("Cache write canceled after method completed method={Method} invocationId={InvocationId}", method, invocationId);
         }
         catch (Exception ex)
         {
             if (logger?.IsEnabled(LogLevel.Information) == true)
-                logger.LogInformation("Cache write error method={Method} traceId={TraceId}: {ErrorMessage}", method, traceId, ex.Message);
+                logger.LogInformation("Cache write error method={Method} invocationId={InvocationId}: {ErrorMessage}", method, invocationId, ex.Message);
         }
     }
 }

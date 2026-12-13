@@ -1,3 +1,5 @@
+using EventBus.Models;
+
 namespace EventBus;
 
 /// <summary>
@@ -30,19 +32,3 @@ public interface IEventTransport
     Task TrimAsync(DateTimeOffset before, CancellationToken cancellationToken = default);
 
 }
-
-/// <summary>
-/// 在不同存储后端之间共用的事件内容
-/// </summary>
-/// <param name="EventId">事件标识</param>
-/// <param name="EventName">发布方和监听方约定的事件名称</param>
-/// <param name="Payload">事件参数的 JSON 文本，无参数时为 null</param>
-public sealed record EventEnvelope(Guid EventId, string EventName, string? Payload);
-
-/// <summary>
-/// 已保存事件及其后端读取位置，空消息表示只推进位置而不派发的无效记录
-/// </summary>
-/// <param name="Position">由后端解释的读取位置</param>
-/// <param name="PublishedAt">后端记录事件的时间，空消息时不使用</param>
-/// <param name="Message">事件内容，为 null 表示后端已记录异常且消费方应跳过该记录</param>
-public sealed record EventRecord(string Position, DateTimeOffset PublishedAt, EventEnvelope? Message);

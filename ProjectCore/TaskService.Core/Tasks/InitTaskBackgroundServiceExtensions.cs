@@ -1,12 +1,19 @@
 using Microsoft.Extensions.Logging;
 
-namespace TaskService.Core;
+namespace TaskService.Core.Tasks;
 
+/// <summary>
+/// 供任务执行器和宿主等待任务注册完成
+/// </summary>
 internal static class InitTaskBackgroundServiceExtensions
 {
 
+    /// <summary>
+    /// 等待初始化服务启动并完成，向调用方传递取消或初始化异常
+    /// </summary>
     public static async Task WaitForInitializationAsync(this InitTaskBackgroundService initTaskBackgroundService, CancellationToken cancellationToken)
     {
+
         if (initTaskBackgroundService == null)
         {
             throw new ArgumentNullException(nameof(initTaskBackgroundService));
@@ -18,6 +25,7 @@ internal static class InitTaskBackgroundServiceExtensions
         }
 
         await initTaskBackgroundService.ExecuteTask.WaitAsync(cancellationToken);
+
     }
 
 

@@ -16,6 +16,11 @@ public static class QueueTaskModelBuilderExtensions
     {
 
         modelBuilder.Entity<Models.QueueTask>().ToTable("QueueTask");
+        var trace = modelBuilder.Entity<QueueTaskTrace>();
+        trace.ToTable("QueueTaskTrace");
+        trace.Property(item => item.TraceParent).HasMaxLength(256).IsRequired();
+        trace.Property(item => item.TraceState).HasMaxLength(512);
+
         var setting = modelBuilder.Entity<TaskSetting>();
         setting.ToTable("TaskSetting");
         setting.HasIndex(item => new { item.Category, item.Name }).IsUnique()

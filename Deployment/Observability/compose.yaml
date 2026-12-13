@@ -1,0 +1,116 @@
+name: netengine-otel-signoz
+
+x-collector: &collector
+  image: signoz/signoz-otel-collector:v0.166.0
+  environment:
+    SIGNOZ_OTEL_COLLECTOR_CLICKHOUSE_DSN: tcp://clickhouse:9000
+    SIGNOZ_OTEL_COLLECTOR_TIMEOUT: 10m
+  networks: [storage]
+
+services:
+  keeper:
+    image: clickhouse/clickhouse-keeper:25.12.5
+    networks: [storage]
+    volumes:
+      - keeper-data:/var/lib/clickhouse
+      - ./keeper.xml:/etc/clickhouse-keeper/keeper_config.xml:ro
+    healthcheck:
+      test: ["CMD", "clickhouse-keeper-client", "--port", "9181", "--query", "ls /"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # SigNoz 在 ClickHouse 中使用这个函数计算经典直方图分位数
+  histogram:
+    image: clickhouse/clickhouse-server:25.12.5
+    entrypoint: [bash, -ec]
+    command:
+      - |
+        case "$$(uname -m)" in
+          x86_64)  arch=amd64; hash=33997073eb6d82b7be4f27f9fc8ec9e28a395e0f20674d5d54bb2fa28a75488d ;;
+          aarch64) arch=arm64; hash=e5605ebffa82a450ebbcdf6cf19dad546e1e40d52dbf3e03cfd2d2d5b7394211 ;;
+          *) echo "Unsupported architecture"; exit 1 ;;
+        esac
+        cd /scripts
+        if [ ! -f quantile.tar.gz ] || ! echo "$$hash  quantile.tar.gz" | sha256sum --check --status; then
+          wget -q --timeout=30 --tries=3 -O quantile.tar.gz "https://github.com/SigNoz/signoz/releases/download/histogram-quantile%2Fv0.0.1/histogram-quantile_linux_$$arch.tar.gz"
+          echo "$$hash  quantile.tar.gz" | sha256sum --check
+        fi
+        tar -xzf quantile.tar.gz -C /tmp histogram-quantile
+        install -m 0755 /tmp/histogram-quantile histogramQuantile
+    volumes:
+      - functions:/scripts
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.12.5
+    depends_on:
+      keeper: { condition: service_healthy }
+      histogram: { condition: service_completed_successfully }
+    # 本地独立网络，不发布 ClickHouse 或 Keeper 端口
+    networks: [storage]
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - functions:/var/lib/clickhouse/user_scripts:ro
+      - ./clickhouse.xml:/etc/clickhouse-server/config.d/netengine.xml:ro
+      - ./histogram.xml:/etc/clickhouse-server/histogram_function.xml:ro
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT count() FROM system.zookeeper WHERE path = '/'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  schema:
+    <<: *collector
+    depends_on:
+      clickhouse: { condition: service_healthy }
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        /signoz-otel-collector migrate ready
+        /signoz-otel-collector migrate bootstrap
+        /signoz-otel-collector migrate sync up
+        /signoz-otel-collector migrate async up
+
+  signoz:
+    image: signoz/signoz-community:v0.154.0
+    depends_on:
+      schema: { condition: service_completed_successfully }
+    networks: [storage, default]
+    environment:
+      SIGNOZ_ANALYTICS_ENABLED: "false"
+      SIGNOZ_SQLSTORE_PROVIDER: sqlite
+      SIGNOZ_SQLSTORE_SQLITE_PATH: /var/lib/signoz/signoz.db
+      SIGNOZ_TELEMETRYSTORE_CLICKHOUSE_DSN: tcp://clickhouse:9000
+    volumes:
+      - signoz-data:/var/lib/signoz
+    ports:
+      - "127.0.0.1:${SIGNOZ_UI_PORT:-18080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  collector:
+    <<: *collector
+    networks: [storage, default]
+    depends_on:
+      schema: { condition: service_completed_successfully }
+    command: ["--config=/etc/collector.yaml"]
+    volumes:
+      - ./collector.yaml:/etc/collector.yaml:ro
+    ports:
+      - "127.0.0.1:${SIGNOZ_GRPC_PORT:-14317}:4317"
+      - "127.0.0.1:${SIGNOZ_HTTP_PORT:-14318}:4318"
+
+networks:
+  storage:
+    internal: true
+
+volumes:
+  keeper-data:
+  clickhouse-data:
+  functions:
+  signoz-data:

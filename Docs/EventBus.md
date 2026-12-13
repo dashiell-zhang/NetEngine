@@ -1,10 +1,10 @@
 # EventBus：跨进程广播通知
 
-EventBus 将事件广播给所有注册了对应监听的运行实例，包括发布方自身，适合缓存失效、配置重载和内存规则更新。支持 Redis 和数据库两种后端，业务侧写法相同
+**解决什么问题**　配置或缓存发生变化时，每个正在运行的实例都需要知道这件事。EventBus 用 Redis 或数据库广播事件，同一范围内注册了对应监听器的实例都会参与处理，包括发布方自身。
 
-模板内置了任务配置刷新的用例。Admin.WebAPI 保存配置后发布无参数事件 `TaskSetting.Changed`，各非 Debug 任务宿主收到通知后重新读取自己的任务库。参见 [任务配置同步](TaskService.md#非-debug-模式)
+**场景示例**　管理员修改了定时任务的执行时间。`Admin.WebAPI` 保存配置后发布 `TaskSetting.Changed`，各个非 Debug 模式的任务宿主收到通知，随即[重新读取自己的任务配置](TaskService.md#非-debug-模式)，无需逐台重启。
 
-只需一个 Worker 执行的工作使用 [QueueTask](TaskService.md)；当前请求需要处理结果时直接调用应用服务。EventBus 不提供业务与消息的原子提交，也不保证进程重启后补收旧事件
+只需一个 Worker 领取的工作使用 [QueueTask](TaskService.md#队列任务)。当前请求需要处理结果时直接调用应用服务。事件发布与业务写入分别提交，进程重启后会跳过启动前的事件。
 
 ## 快速接入
 
@@ -30,7 +30,7 @@ Redis 连接串必须包含至少一个服务器地址。缺少地址或使用�
 
 ### 2. 声明监听
 
-约定事件名为 `Product.Changed`，参数为 `long` 类型的商品 ID。在 `Application.Service` 中添加监听服务，内置宿主会通过 `BatchRegisterServices()` 自动注册：
+约定事件名为 `Product.Changed`，参数为 `long` 类型的商品 ID。在 `Application.Service` 中添加监听服务，内置宿主通过 `BatchRegisterServices` 完成注册。
 
 ```csharp
 using EventBus;
@@ -136,17 +136,31 @@ await transaction.CommitAsync(cancellationToken);
 
 ## 后端与配置
 
+### 广播追踪
+
+在发布端和监听端按[接通队列与广播](Observability.md#接通队列与广播)启用追踪。下面两个开关位于 `OpenTelemetry:Tracing:EventBus`，修改后重启对应宿主。事件参数和监听方法签名保持不变。
+
+- `Enabled` 控制是否追踪发布和监听。发布节点名为 `EventBus.Publish <事件名>`，每个实际调用的监听器各有一个 `EventBus.Process <事件名>` 节点。使用 `service.instance.id` 和 `netengine.event.handler` 区分实例和方法。
+- `PropagateContext` 控制是否把监听节点接到发布节点下。关闭时两端可独立追踪，不访问附表，也不读写 Redis 追踪字段。缺少有效的 `traceparent` 时仍派发有效消息，监听器独立建立链路。仅 `tracestate` 无效时保留有效的父节点。
+
+| 后端 | 启用传播后的存储与清理 |
+|---|---|
+| Redis | 在原 Stream 消息中增加可选的 `traceparent`、`tracestate`，随消息裁剪。无需新键、新表或额外的 Redis 往返 |
+| Database | 将 `EventBusTrace` 和消息放在同一发布事务中写入。读取非空批次时按消息 ID 一次查询附表，单个监听完成后不删除上下文 |
+
+数据库后端先按 `Scope` 删除过期消息，再清理已过期且无对应消息的附表记录。关闭传播期间遗留的记录会在重新开启后按此规则清理。附表缺失或权限不足等可恢复错误可能使链路中断，主消息仍可发布和消费。取消、连接中断或主事务失败仍按原有发布规则处理。
+
 ### 切换数据库后端
 
-内置宿主将 `EventBus.Provider` 改为 `Database` 后重启即可切换，互通实例需一起切换。使用前通过 [Repository.Tool 迁移入口](RepositoryTool.md#ef-core-迁移) 准备 `EventBusStream` 和 `EventBusMessage` 两张表，宿主不会自动建表
+内置宿主将 `EventBus.Provider` 改为 `Database` 后重启即可切换，互通实例需一起切换。使用前通过 [Repository.Tool 迁移入口](RepositoryTool.md#ef-core-迁移) 准备 `EventBusStream` 和 `EventBusMessage`，启用传播前还需准备 [EventBusTrace](RepositoryTool.md#追踪附表)。宿主不会自动建表。
 
-事件组件拥有独立的 `EventBusDatabaseContext`，业务上下文不接入事件表。宿主传入 `eventBusConnection`，未配置时明确选择当前业务主库；不使用读副本。两张表继承公共 CD，Id 为雪花主键，Scope 及 Scope+Position 的唯一约束包含软删除行。状态行通过 xmin 并发控制，软删除后仍被内部协议复用；消息读取过滤软删除，过期清理包含软删除消息且不删除状态。游标始终使用 Position，公共发布时间取 CreateTime
+事件组件拥有独立的 `EventBusDatabaseContext`，业务上下文不接入事件表。宿主传入 `eventBusConnection`，未配置时选择当前业务主库，不使用读副本。三张表继承公共 CD。状态与消息使用雪花主键，追踪附表复用消息主键。Scope 及 Scope+Position 的唯一约束包含软删除行。状态行通过 xmin 并发控制，软删除后仍被内部协议复用。消息读取过滤软删除，过期清理包含软删除消息且不删除状态。游标始终使用 Position，公共发布时间取 CreateTime。
 
 数据库事件连接不加入外层环境事务。数据库后端依赖宿主唯一的 [ID 服务](IdentifierGenerator.md)，其专用 Redis 配置必须准备完整；Redis 后端不注册事件数据库或 ID。数据库后端的广播、重启和监听失败处理规则与 Redis 相同；切换后也不会取消宿主其他能力对 Redis 的依赖
 
 ### 配置项
 
-下表为 `EventBusOptions` 默认值；内置宿主配置会覆盖 `Scope` 等选项：
+下表列出 [EventBusOptions](../Infrastructure/EventBus/Models/EventBusOptions.cs) 的默认值。内置宿主配置会覆盖 `Scope` 等选项。显式使用 `EventBusOptions`、`EventBusProvider`、`EventEnvelope` 或 `EventRecord` 时引入 `EventBus.Models` 命名空间。
 
 | 选项 | 默认值 | 用途 |
 |---|---|---|
@@ -161,21 +175,28 @@ await transaction.CommitAsync(cancellationToken);
 
 ### 新宿主接入
 
-应用服务引用 `Infrastructure/EventBus`，宿主引用所选后端项目。先注册业务服务和后端依赖，再注册一个后端；扩展方法已包含后台服务：
+应用服务引用 `Infrastructure/EventBus`，宿主引用所选后端项目。先注册业务服务及监听器，再按需启用广播追踪，最后注册一个后端。后端扩展已包含后台服务。内置宿主已完成这些步骤，无需重复注册。
+
+下面以接入 [OpenTelemetry](Observability.md#新宿主接入) 的新 WebAPI 为例。`telemetry` 来自 `builder.AddWebObservability()`，`eventRedisConnection` 为宿主选定的 Redis 连接。
 
 ```csharp
+using EventBus;
 using EventBus.Redis;
+using NetEngine.Generated;
 
-builder.Services.BatchRegisterServices();
-// 组件管理该明确目标的连接，监听服务的其他依赖由宿主提供
+builder.Services.BatchRegisterServices(traceBusinessMethods: telemetry.TraceMethods);
+
+if (telemetry.TraceEvents)
+    builder.Services.AddEventBusTracing(telemetry.Tracing.EventBus.PropagateContext);
+
 builder.Services.AddRedisEventBus(eventRedisConnection, options => options.Scope = "NetEngine:Production");
 ```
 
-数据库后端先准备模型与表及共享 ID 服务，再将上面的 `AddRedisEventBus` 替换为：
+不使用 OpenTelemetry 的宿主可调用无参的 `BatchRegisterServices()` 并省略 `AddEventBusTracing`。任务宿主还需在注册后端前调用 [AddTaskWorker](TaskService.md#非-debug-模式)，让广播组件发现配置变更监听器。
+
+使用数据库后端时，先准备模型、表和共享 ID 服务，将上例的 `using EventBus.Redis;` 换成 `using EventBus.Database;`，并将最后一行替换为以下调用。
 
 ```csharp
-using EventBus.Database;
-
 builder.Services.AddDatabaseEventBus(eventWriteConnection, options => options.Scope = "NetEngine:Production");
 ```
 

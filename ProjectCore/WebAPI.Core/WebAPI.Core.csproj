@@ -10,6 +10,7 @@
 
 	<ItemGroup>
 	  <FrameworkReference Include="Microsoft.AspNetCore.App" />
+	  <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
 	  <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.1" />
 	  <PackageReference Include="Microsoft.Extensions.Caching.Hybrid" Version="11.1.0" />
 	  <PackageReference Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="11.0.1" />
@@ -26,6 +27,7 @@
 	<ItemGroup>
 	  <ProjectReference Include="..\..\Application\Application.Model\Application.Model.csproj" />
 	  <ProjectReference Include="..\..\Infrastructure\Common\Common.csproj" />
+	  <ProjectReference Include="..\..\Infrastructure\Observability\Observability.csproj" />
 	  <ProjectReference Include="..\..\Infrastructure\DistributedLock\DistributedLock.csproj" />
 	</ItemGroup>
 

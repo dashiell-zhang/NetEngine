@@ -2,10 +2,12 @@ using global::QueueTask.Database;
 using global::QueueTask.Database.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using TaskService.Core.Models;
 using TaskService.Core.QueueTask;
 using TaskService.Core.ScheduleTask;
 
-namespace TaskService.Core;
+namespace TaskService.Core.Tasks;
+
 /// <summary>
 /// 从所选模块加载任务配置并且只发现明确注册的任务类型
 /// </summary>

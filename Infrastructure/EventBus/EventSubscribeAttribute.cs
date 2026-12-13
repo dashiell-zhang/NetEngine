@@ -1,3 +1,5 @@
+using EventBus.Messaging;
+
 namespace EventBus;
 
 /// <summary>

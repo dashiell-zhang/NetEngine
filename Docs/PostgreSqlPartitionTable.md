@@ -1,6 +1,10 @@
 # PostgreSQL 分区表
 
-本文说明 NetEngine 中基于 EF Core、Npgsql 和雪花 `Id` 的 PostgreSQL `RANGE` 分区表使用方式
+**解决什么问题**　持续写入的日志或流水数据会让单表越来越大。对于使用雪花 `Id` 的新表，可以让 PostgreSQL 按 ID 中的时间范围把记录分到不同的子表中，便于分期维护。
+
+**场景示例**　仓库中的 [Log 实体](../Infrastructure/Logger.Database/Persistence/Log.cs) 使用 `[PartitionTable(1, PartitionUnit.Month)]`。按 UTC+8 计算，1 月生成的日志 ID 和 2 月生成的日志 ID 落入不同分区。应用仍查询同一张 `Log` 表，无需按月份切换表名。
+
+分区方式为 PostgreSQL `RANGE`，通过 EF Core 和 Npgsql 的迁移生成建表 SQL。历史分区的归档与删除需单独安排。
 
 ## 功能概览
 

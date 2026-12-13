@@ -1,6 +1,19 @@
 # 数据库日志
 
-`Infrastructure/Logger.Database` 通过 `AddDatabaseLogger` 接入三个宿主，采用“调用现场快照 → 有界内存缓冲 → 本地文件 → 数据库”的写入链路
+**解决什么问题**　多个应用实例各自写日志时，排查一次故障往往要逐台找文件。`Infrastructure/Logger.Database` 通过 `AddDatabaseLogger` 将日志集中写入 PostgreSQL，业务线程把日志快照交给有界缓冲，后台负责落盘和入库。
+
+**场景示例**　假设上午日志库短暂离线，后台会保留已经落盘、尚未入库的批次，连接恢复后继续写入。排查时可以按项目和故障时段[查询日志](#独立查询)，再看[积压指标](#指标与故障报告)，确认还有多少文件等待处理。
+
+## 与 OpenTelemetry 日志并用
+
+数据库日志和 [OpenTelemetry Logs](Observability.md#日志) 分别处理宿主的 `ILogger` 调用。两者可单独开启，也可以同时使用。
+
+| 需要查看的内容 | 查询位置 |
+|---|---|
+| 已入库的历史记录 | 使用[数据库日志查询](#独立查询)，按原有配置管理落盘、恢复和清理 |
+| 某次请求或某个操作的日志 | 在观测平台按 `TraceId` 查链路，再按 `SpanId` 限定节点。只有在对应节点内产生、通过过滤且成功导出的日志才能关联 |
+
+日志库无需增加追踪表。OpenTelemetry 不读取历史记录或重放积压文件。`Logging:OpenTelemetry:LogLevel` 和导出前的内容过滤只影响 OpenTelemetry 副本，数据库日志仍需单独管理内容和访问权限。
 
 ## 业务线程与缓冲
 
@@ -100,7 +113,7 @@ Controller 注入 `Application.Interface.Basic.ILogManageService`，调用 `GetL
 
 ## 指标与故障报告
 
-类库通过 `System.Diagnostics.Metrics` 暴露名为 `Logger.Database` 的 Meter，无需额外监控依赖。接入现有指标采集器后可读取：
+类库通过 `System.Diagnostics.Metrics` 暴露名为 `Logger.Database` 的 Meter。启用 OpenTelemetry 总开关和指标后，通过 `OpenTelemetry:Metrics:DatabaseLogger` 订阅下列指标。无需启用 OpenTelemetry 日志导出。
 
 | 指标 | 含义 |
 |---|---|

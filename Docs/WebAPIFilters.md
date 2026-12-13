@@ -1,6 +1,8 @@
 # WebAPI 过滤器
 
-`ProjectCore/WebAPI.Core/Filters` 提供 WebAPI 宿主共用的 MVC 过滤器，负责异常转换、响应缓存、ETag、请求并发限制、RSA 字段解密和请求签名校验
+**解决什么问题**　多个接口需要相同的缓存、并发限制或请求校验时，可以用 `ProjectCore/WebAPI.Core/Filters` 中的 MVC 过滤器统一处理。给相应的 Controller 或 Action 加上特性，就能复用这些规则。
+
+**场景示例**　客户端在几个页面反复读取当前用户资料。[GetUser](../Presentation/Client.WebAPI/Controllers/UserController.cs) 使用 `[CacheDataFilter(TTL = 60, IsUseToken = true)]`，把登录凭据纳入缓存键。同一凭据、相同参数的请求在 60 秒内命中缓存时，直接返回已有结果，省去一次业务查询。
 
 ## 过滤器一览
 

@@ -1,0 +1,12 @@
+<functions>
+  <function>
+    <name>histogramQuantile</name>
+    <type>executable</type>
+    <command>histogramQuantile</command>
+    <format>CSV</format>
+    <argument><name>buckets</name><type>Array(Float64)</type></argument>
+    <argument><name>counts</name><type>Array(Float64)</type></argument>
+    <argument><name>quantile</name><type>Float64</type></argument>
+    <return_type>Float64</return_type>
+  </function>
+</functions>

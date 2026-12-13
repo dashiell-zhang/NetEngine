@@ -1,16 +1,25 @@
 # WebAPI 公共能力
 
-本文介绍 `Client.WebAPI` 与 `Admin.WebAPI` 共用的启动链路、配置、认证授权、CORS、Swagger 和健康检查。过滤器的具体使用方式见 [WebAPI 过滤器](WebAPIFilters.md)
+**解决什么问题**　`Client.WebAPI` 和 `Admin.WebAPI` 共用一套 HTTP 请求处理流程，集中处理身份认证、跨域访问、异常响应和健康检查。新增接口时可以直接沿用这些能力，各宿主仍可分别配置允许的访问来源。
+
+**场景示例**　管理后台换了域名，浏览器访问管理接口时提示跨域错误。先在 `Admin.WebAPI` 的 [CORS 配置](#cors)中核对 `Cors:AllowedOriginList`，填入管理页面的新来源，例如 `https://admin.example.com`。这项配置适用于该宿主下的接口。
+
+只想为某个 Controller 或 Action 增加缓存、限流等行为时，参见 [WebAPI 过滤器](WebAPIFilters.md)。
 
 ## 公共启动链路
 
-两个 WebAPI 宿主都通过 `ProjectCore/WebAPI.Core` 中的扩展方法接入公共能力：
+两个 WebAPI 通过 `WebAPI.Core.Extensions` 接入公共管道。下例展示主要调用顺序，省略了数据库、队列和其他基础设施注册。完整示例见 [Admin.WebAPI](../Presentation/Admin.WebAPI/Program.cs) 和 [Client.WebAPI](../Presentation/Client.WebAPI/Program.cs)。
 
 ```csharp
+using NetEngine.Generated;
+using WebAPI.Core.Extensions;
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.SetKestrelConfig();
+var telemetry = builder.AddWebObservability();
 builder.AddCommonServices();
+builder.Services.BatchRegisterServices(traceBusinessMethods: telemetry.TraceMethods);
 
 var app = builder.Build();
 
@@ -22,7 +31,9 @@ app.MapHealthChecks("/healthz");
 | 入口 | 主要职责 |
 |---|---|
 | `SetKestrelConfig()` | 读取 Kestrel 证书配置并设置 HTTPS 默认行为 |
+| `AddWebObservability()` | 在队列和应用服务注册前读取各宿主 [OpenTelemetry 配置](Observability.md)，按需接入 HTTP 采集和业务追踪 |
 | `AddCommonServices()` | 注册 MVC、CORS、JWT、授权、JSON、Swagger 和健康检查 |
+| `BatchRegisterServices(traceBusinessMethods: telemetry.TraceMethods)` | 由[源码生成器](SourceGenerator.md#自动注册服务)注册应用服务，并按启动配置选择是否启用 `[Trace]` |
 | `UseCommonMiddleware()` | 接入转发头、请求体重复读取、Swagger、异常处理、CORS、HTTPS、认证和授权 |
 | `MapHealthChecks("/healthz")` | 暴露当前 WebAPI 宿主的健康检查端点 |
 
@@ -49,11 +60,11 @@ public class UserController(IUserService userService) : ControllerBase
 }
 ```
 
-构造函数注入和 `[FromServices]` 参数均使用应用接口。宿主继续引用实现类库并调用 `BatchRegisterServices()` 完成接口注册。HTTP 公共能力和健康检查按各自的宿主职责组织。完整依赖边界见 [架构与项目边界](Architecture.md#application)
+构造函数注入和 `[FromServices]` 参数均使用应用接口。宿主继续引用实现类库并调用 `BatchRegisterServices` 完成接口注册。HTTP 公共能力和健康检查按各自的宿主职责组织。完整依赖边界见 [架构与项目边界](Architecture.md#application)
 
 ## 支付接入
 
-Client.WebAPI 引用 `Application.Service.Payment`，通过 `IPayService` 提供微信 JSAPI、App、H5、Native，以及支付宝小程序、PC、H5 支付。仅使用支付的宿主需要引用此项目，服务由 `BatchRegisterServices()` 注册
+Client.WebAPI 引用 `Application.Service.Payment`，通过 `IPayService` 提供微信 JSAPI、App、H5、Native，以及支付宝小程序、PC、H5 支付。仅使用支付的宿主需要引用此项目，服务由 `BatchRegisterServices` 注册
 
 支付配置存放在业务库的 `AppSetting` 中，同一套配置的记录使用相同 `Module`、`GroupId`：
 
@@ -208,7 +219,7 @@ WebAPI 启动后，Debug 构建会在控制台输出 Swagger 地址
 
 - 调用 `SetKestrelConfig()`、`AddCommonServices()` 与 `UseCommonMiddleware()`
 - 按宿主实际用途注册数据库、缓存、资源健康检查和 `IPermissionService`；只使用 HTTP 公共能力不要求业务数据库
-- 调用 `BatchRegisterServices()` 与 `BatchRegisterBackgroundServices()` 保持生成式注册链路
+- 调用 `BatchRegisterServices` 与 `BatchRegisterBackgroundServices()` 保持生成式注册链路
 - 应用服务接口放入 `Application.Interface`，同步实现、接口注册和全部消费方注入
 - 映射 Controller 和 `/healthz`
 - 同时检查 `appsettings.json` 与 `appsettings.Development.json`

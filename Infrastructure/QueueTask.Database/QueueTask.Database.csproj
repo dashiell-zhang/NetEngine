@@ -6,6 +6,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../Observability.Core/Observability.Core.csproj" />
     <ProjectReference Include="../Repository.Core/Repository.Core.csproj" />
     <ProjectReference Include="../IdentifierGenerator/IdentifierGenerator.csproj" />
     <ProjectReference Include="../Common/Common.csproj" />

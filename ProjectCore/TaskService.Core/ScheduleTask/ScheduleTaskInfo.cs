@@ -20,6 +20,12 @@ public class ScheduleTaskInfo
 
 
     /// <summary>
+    /// 带参实例的原始声明名，观察执行情况时不包含配置编号
+    /// </summary>
+    internal string? TemplateName { get; init; }
+
+
+    /// <summary>
     /// 参数
     /// </summary>
     public string? Parameter { get; set; }

@@ -26,7 +26,7 @@ Presentation ──> Application ──> Repository
 
 Admin.App ──> Application.Model
 
-业务 Repository / Logger.Database / EventBus.Database / QueueTask.Database
+业务 Repository / Logger.Database / EventBus.Database / QueueTask.Database / Observability.Database
        └───────> Infrastructure/Repository.Core
 ```
 
@@ -38,7 +38,7 @@ Admin.App ──> Application.Model
 |---|---|
 | `Application.Interface` | WebAPI 与任务宿主使用的应用服务契约，以及跨模块共享的应用抽象 |
 | `Application.Model` | DTO、请求模型、返回模型和配置模型，也是管理前端复用的契约层 |
-| `Application.Service` | 用户、站点、授权、消息、任务中心等通用应用服务 |
+| `Application.Service` | 用户、站点、授权、消息、任务中心等通用应用服务，以及管理端观测查询 |
 | `Application.Service.LLM` | LLM 应用配置、对话管理和模型调用服务 |
 | `Application.Service.Payment` | 订单支付编排及模块内部的支付宝、微信接入 |
 | `Application.Service.SMS` | 短信发送相关应用服务 |
@@ -75,6 +75,7 @@ Infrastructure 按能力拆分为抽象、公共实现或厂商实现，当前�
 - `SMS`、`SMS.AliCloud`、`SMS.TencentCloud`
 - [Observability.Core](../Infrastructure/Observability.Core/Observability.Core.csproj) 只依赖 .NET，供 `EventBus` 和 `QueueTask.Database` 创建消息追踪节点、提取和恢复 W3C 上下文
 - [Observability](Observability.md) 在服务端注册 OpenTelemetry，统一配置采样、内容过滤和 OTLP 导出。`WebAPI.Core` 负责 HTTP 入站请求采集。业务、任务和事件通过 .NET 的 `Activity`、`Meter` 和 `ILogger` 记录数据，无需引用具体观测平台
+- [Observability.Database](ObservabilityServer.md) 管理独立的观测库、EF 写入、只读上下文和保留任务，采集端无需引用此组件
 - `Logger.Database`、`Logger.LocalFile`；数据库日志拥有独立写读上下文和查询入口
 - `Repository.Core`：公共实体约定、PostgreSQL 分区、上下文注册和连接检查
 - `QueueTask.Database`：可复用队列、TaskSetting、入队、管理及存储操作，表随各模块业务库部署
@@ -95,12 +96,13 @@ ProjectCore 负责多个宿主共同需要的运行能力，不承载具体业�
 
 ## Presentation 与宿主引用
 
-| 宿主 | 类型 | 主要应用层引用 |
+| 宿主 | 类型 | 主要依赖 |
 |---|---|---|
 | `Client.WebAPI` | 对外 Web API | `Application.Interface`、`Application.Service`、`Application.Service.Payment` |
-| `Admin.WebAPI` | 管理端 Web API | `Application.Interface`、`Application.Service`、`Application.Service.LLM` |
+| `Admin.WebAPI` | 管理端 Web API，按配置启用[性能监控、链路追踪和日志查询](ObservabilityServer.md#管理端接入) | `Application.Interface`、`Application.Service`、`Application.Service.LLM`、`Observability.Database` |
 | `Admin.App` | Blazor WebAssembly | `Application.Model` |
 | `TaskService` | Worker Service | `Application.Interface`、`Application.Service`、`Application.Service.SMS` |
+| `Observability.Server` | [默认 OTLP 接收端](ObservabilityServer.md)，独立部署，仅接收 HTTP/Protobuf，不注册业务服务或自身 OTLP 导出 | `Observability.Database`、ID 生成器和锁 |
 
 宿主按需引用应用类库。`Admin.WebAPI` 引用 `Application.Service.LLM` 提供模型管理和调用能力，`Client.WebAPI` 引用 `Application.Service.Payment` 提供支付能力
 

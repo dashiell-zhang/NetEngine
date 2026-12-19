@@ -98,7 +98,7 @@ internal sealed class TaskExecution : IDisposable
 
 
     /// <summary>
-    /// 保留原始异常的类型，不导出异常消息、参数或返回值
+    /// 将取消异常包装的超时计为失败，保留原始异常类型而不导出异常正文
     /// </summary>
     internal void Fail(Exception? exception = null)
     {
@@ -108,7 +108,7 @@ internal sealed class TaskExecution : IDisposable
             exception = inner;
         }
 
-        result = exception is OperationCanceledException ? "canceled" : "error";
+        result = exception is OperationCanceledException { InnerException: not TimeoutException } ? "canceled" : "error";
         if (result == "error")
         {
             activity?.SetStatus(ActivityStatusCode.Error);
@@ -119,7 +119,7 @@ internal sealed class TaskExecution : IDisposable
 
 
     /// <summary>
-    /// 记录执行结果与耗时，释放任务节点并恢复调用环境
+    /// 记录执行结果、取消标记与耗时，释放任务节点并恢复调用环境
     /// </summary>
     public void Dispose()
     {
@@ -127,6 +127,8 @@ internal sealed class TaskExecution : IDisposable
         try
         {
             activity?.SetTag("netengine.task.result", result);
+            if (result == "canceled")
+                activity?.SetTag("netengine.cancelled", true);
             activity?.Dispose();
         }
         catch (Exception exception)

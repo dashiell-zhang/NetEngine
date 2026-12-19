@@ -1,0 +1,49 @@
+.picker { position: relative; width: var(--picker-width); min-width: 0; max-width: 100%; color: var(--ink); }
+.picker-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.prefix { position: absolute; inset: 0 auto 0 11px; display: flex; align-items: center; z-index: 1; pointer-events: none; color: var(--muted); }
+.picker ::deep .ant-select { font: inherit; color: inherit; }
+.picker ::deep .ant-select .ant-select-selector {
+    height: 34px;
+    padding: 0 10px 0 34px;
+    border: 1px solid #d4dfeb;
+    border-radius: 5px;
+    align-items: center;
+}
+.picker ::deep .ant-select-selection-item { padding-right: 17px; line-height: 30px; }
+.picker ::deep .ant-select:not(.ant-select-disabled) .ant-select-selection-search { inset: 0; z-index: 1; }
+.picker ::deep .ant-select:not(.ant-select-disabled) input.ant-select-selection-search-input { width: 100%; height: 100%; cursor: pointer; }
+.picker.searchable ::deep .ant-select:not(.ant-select-disabled) input.ant-select-selection-search-input { padding-inline: 34px 30px; cursor: text; }
+.searchable ::deep .ant-select-clear { z-index: 2; }
+.searchable ::deep .ant-select-selection-item { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ant-select-dropdown .observation-option { white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
+.picker ::deep .ant-select-arrow { color: var(--muted); right: 10px; }
+.picker ::deep .ant-select-arrow .anticon { font-size: 11px; }
+.picker ::deep .ant-select-selection-search-input:focus-visible { outline: none; }
+.picker ::deep .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
+.picker ::deep .ant-select-focused .ant-select-selector { border-color: #2586eb; }
+.picker ::deep .ant-select-focused .ant-select-selector { box-shadow: 0 0 0 2px #2586eb18; }
+.picker ::deep .ant-select-open .ant-select-arrow, .picker:has(.ant-select-open) .prefix { color: var(--accent); }
+.picker ::deep .ant-select-open .ant-select-selection-item { color: var(--ink); }
+.picker:has(.ant-select-disabled) { opacity: .5; }
+.active, .active .prefix { color: #077b69; }
+.compact { color: var(--muted); }
+.compact ::deep .ant-select .ant-select-selector { height: 28px; padding: 0 6px; border-color: transparent; }
+.compact ::deep .ant-select-selection-item { line-height: 26px; }
+.compact ::deep .ant-select-arrow { right: 6px; }
+
+@media (max-width: 670px) {
+    .ant-select-dropdown .observation-option { font-size: 12px; }
+}
+
+@container (max-width: 670px) {
+    .prefix { left: 7px; }
+    .picker.searchable ::deep .ant-select:not(.ant-select-disabled) input.ant-select-selection-search-input { padding-inline: 27px 24px; }
+    .picker:not(.compact) ::deep .ant-select .ant-select-selector { padding: 0 5px 0 27px; }
+    .picker ::deep .ant-select-arrow { right: 6px; }
+}
+
+@container (max-width: 350px) {
+    .prefix { display: none; }
+    .picker.searchable ::deep .ant-select:not(.ant-select-disabled) input.ant-select-selection-search-input { padding-left: 9px; }
+    .picker:not(.compact) ::deep .ant-select .ant-select-selector { padding-left: 9px; }
+}

@@ -1,0 +1,273 @@
+@using Application.Model.Observability
+@using static Admin.App.Pages.Observability.Traces
+
+<div class="waterfall">
+    <div class="metrics">
+        <strong title="@entry.Name">@entry.Name</strong>
+        <span>根耗时 <b>@(entry.ParentSpanId == null ? Duration(entry.Duration / 1000000d) : "缺失")</b></span>
+        <span>@(Data.MoreSpans ? "已加载跨度" : "端到端") <b>@Duration(length)</b></span>
+        <span><b>@Data.Spans.Count</b> 节点</span>
+        @if (errors.Count > 0)
+        {
+            <button class="error-link" title="定位下一个错误节点" @onclick="NextError"><Icon Type="close-circle" />@errors.Count 错误 <Icon Type="down" /></button>
+        }
+        @foreach (var item in colors)
+        {
+            <span class="legend" title="@item.Key"><i style="background:@item.Value"></i>@item.Key</span>
+        }
+    </div>
+    @if (Data.MoreSpans || Data.MoreLogs || disconnected)
+    {
+        <div class="warning">
+            @if (Data.MoreSpans) { <span>仅显示前 @Data.Spans.Count 个节点</span> }
+            @if (Data.MoreLogs) { <span>仅显示前 @Data.Logs.Count 条日志</span> }
+            @if (disconnected) { <span>存在父节点缺失或循环引用</span> }
+        </div>
+    }
+    <div class="workspace">
+        <section class="canvas" id="@canvasId" aria-label="跨服务瀑布图">
+            <div class="tools">
+                <button title="@(collapsed.Count == 0 ? "折叠全部" : "展开全部")" aria-label="切换调用树" disabled="@(filter.Length > 0 || branches.Count == 0)" @onclick="ToggleAll"><Icon Type="@(collapsed.Count == 0 ? "minus-square" : "plus-square")" /></button>
+                <label><Icon Type="search" /><input type="search" placeholder="搜索节点或服务" aria-label="搜索节点或服务" @bind="filter" @bind:event="oninput" /></label>
+                <button title="缩小时间轴" aria-label="缩小时间轴" disabled="@(zoom <= 1)" @onclick="() => zoom /= 2"><Icon Type="zoom-out" /></button>
+                <button class="scale" title="重置缩放" @onclick="() => zoom = 1">@(zoom)x</button>
+                <button title="放大时间轴" aria-label="放大时间轴" disabled="@(zoom >= 16)" @onclick="() => zoom *= 2"><Icon Type="zoom-in" /></button>
+            </div>
+            <trace-timeline class="plot" style="--zoom:@zoom" data-zoomed="@(zoom > 1 ? "true" : null)">
+                <div class="ruler tree-row">
+                    <span class="label">调用树</span>
+                    <div class="ticks">
+                        @for (int mark = 0; mark <= 4 * zoom; mark++)
+                        {
+                            <span style="left:@Percent(mark / (4d * zoom))">@Duration(length * mark / (4 * zoom))</span>
+                        }
+                    </div>
+                </div>
+                @foreach (var row in VisibleRows())
+                {
+                    var span = row.Span;
+                    var current = span.SpanId == selected.SpanId;
+                    var duration = span.Duration / 1000000d;
+                    var offset = Offset(span);
+                    var failed = span.StatusCode == 2;
+                    var color = colors[span.Service ?? "未标记服务"];
+                    <div @key="span.SpanId" class="tree-row node @(current ? "active" : null) @(failed ? "failed" : null)" style="--service:@color" @onclick="() => Select(span)">
+                        <div class="label" style="--depth:@Math.Min(row.Depth, 10)">
+                            @if (filter.Length == 0 && branches.Contains(span.SpanId))
+                            {
+                                <button class="fold" aria-label="切换 @span.Name" aria-expanded="@(collapsed.Contains(span.SpanId) ? "false" : "true")" @onclick="() => Toggle(span.SpanId)" @onclick:stopPropagation><Icon Type="@(collapsed.Contains(span.SpanId) ? "right" : "down")" /></button>
+                            }
+                            else { <span class="leaf"></span> }
+                            <i></i>
+                            <button class="span-name" aria-pressed="@(current ? "true" : "false")" title="@($"{span.Service} · {span.Name} · {span.SpanId}")" @ref="row.Button">
+                                @if (failed) { <Icon Type="close-circle" /> }
+                                @if (row.Broken) { <Icon Type="disconnect" /> }
+                                <span>@span.Name</span>
+                            </button>
+                        </div>
+                        <div class="track" title="@($"{span.Name} | +{Duration(offset)} | {Duration(duration)}")">
+                            <span class="bar" style="left:@Percent(offset / scale);width:@Percent(duration / scale)"></span>
+                            @if ((offset + duration) / scale < 0.75)
+                            {
+                                <span class="timing" style="left:@Percent((offset + duration) / scale)">@Duration(duration)</span>
+                            }
+                            else if (offset / scale > 0.25)
+                            {
+                                <span class="timing before" style="right:@Percent(1 - offset / scale)">@Duration(duration)</span>
+                            }
+                            else
+                            {
+                                <span class="timing inside" style="left:@Percent(offset / scale)">@Duration(duration)</span>
+                            }
+                        </div>
+                    </div>
+                }
+                @if (filter.Length > 0 && !rows.Any(Matches))
+                {
+                    <div class="no-match">没有匹配的节点</div>
+                }
+            </trace-timeline>
+        </section>
+        <ObservationSplitter Label="调整调用树宽度" Controls="@canvasId" MinimumDetailWidth="240" />
+        <SpanInspector TraceId="@TraceId" Span="selected" OffsetMs="@Offset(selected)" Logs="Data.Logs" CanReadLogs="Data.CanReadLogs" ServiceColor="@colors[selected.Service ?? "未标记服务"]" OnLocate="Locate" OnOpenLog="OnOpenLog" />
+    </div>
+</div>
+
+@code {
+    /// <summary>链路标识</summary>
+    [Parameter, EditorRequired] public required string TraceId { get; set; }
+
+
+    /// <summary>链路节点和日志</summary>
+    [Parameter, EditorRequired] public required TraceDetail Data { get; set; }
+
+
+    /// <summary>打开独立详情时优先定位的节点</summary>
+    [Parameter] public string? InitialSpanId { get; set; }
+
+
+    /// <summary>请求在当前链路上方查看完整日志</summary>
+    [Parameter] public EventCallback<(long Id, ElementReference Button)> OnOpenLog { get; set; }
+
+
+    /// <summary>当前选中节点的标识，供抽屉打开独立标签时定位</summary>
+    internal string SelectedSpanId => selected.SpanId;
+
+    private readonly string canvasId = $"trace-canvas-{Guid.NewGuid():N}";
+    private static readonly string[] palette = ["#2776ce", "#0c957f", "#bc7722", "#9356b3", "#33849a", "#b84f80"];
+    private readonly Dictionary<string, string> colors = [];
+    private readonly HashSet<string> branches = [], collapsed = [];
+    private readonly List<TreeRow> rows = [];
+    private readonly List<TraceSpan> errors = [];
+    private TraceSpan selected = null!, entry = null!;
+    private DateTimeOffset start;
+    private double length, scale;
+    private int zoom = 1;
+    private string filter = "";
+    private bool disconnected;
+    private TreeRow? focus;
+
+
+    /// <summary>瀑布图平铺行及键盘焦点</summary>
+    private sealed class TreeRow(TraceSpan span, int depth, bool broken)
+    {
+
+        /// <summary>原始节点</summary>
+        public TraceSpan Span { get; } = span;
+
+
+        /// <summary>调用深度</summary>
+        public int Depth { get; } = depth;
+
+
+        /// <summary>是否在缺失父节点或循环处断开</summary>
+        public bool Broken { get; } = broken;
+
+
+        /// <summary>定位节点时的焦点</summary>
+        public ElementReference Button { get; set; }
+
+    }
+
+
+    /// <summary>先索引所有父子关系，再迭代遍历各棵树和剩余环路</summary>
+    protected override void OnInitialized()
+    {
+
+        var nodes = Data.Spans.ToDictionary(span => span.SpanId);
+        var children = Data.Spans.ToLookup(span => span.ParentSpanId);
+        var visited = new HashSet<string>();
+        start = Data.Spans.Min(span => span.StartTime);
+        length = Data.Spans.Max(span => Offset(span) + span.Duration / 1000000d);
+        scale = Math.Max(0.000001, length);
+        foreach (var root in children[null].Concat(Data.Spans.Where(span => span.ParentSpanId != null && !nodes.ContainsKey(span.ParentSpanId))).Concat(Data.Spans))
+        {
+            if (visited.Contains(root.SpanId)) continue;
+            var stack = new Stack<TreeRow>();
+            stack.Push(new(root, 0, root.ParentSpanId != null));
+            while (stack.TryPop(out var row))
+            {
+                var span = row.Span;
+                if (!visited.Add(span.SpanId)) continue;
+                rows.Add(row);
+                disconnected |= row.Broken;
+                colors.TryAdd(span.Service ?? "未标记服务", palette[colors.Count % palette.Length]);
+                if (span.StatusCode == 2) errors.Add(span);
+                foreach (var child in children[span.SpanId].Reverse())
+                {
+                    if (visited.Contains(child.SpanId)) continue;
+                    branches.Add(span.SpanId);
+                    stack.Push(new(child, row.Depth + 1, false));
+                }
+            }
+        }
+        entry = rows[0].Span;
+        selected = errors.LastOrDefault() ?? entry;
+        if (InitialSpanId != null) Locate(InitialSpanId);
+
+    }
+
+
+    /// <summary>日志或错误导航后聚焦目标节点</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+
+        if (focus is not { } target) return;
+        focus = null;
+        await target.Button.FocusAsync();
+
+    }
+
+
+    /// <summary>相对链路起点的偏移毫秒数</summary>
+    private double Offset(TraceSpan span) => (span.StartTime - start).TotalMilliseconds;
+
+
+    /// <summary>按服务、操作名或节点标识查找</summary>
+    private bool Matches(TreeRow row) => row.Span.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) || row.Span.Service?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true || row.Span.SpanId.Contains(filter, StringComparison.OrdinalIgnoreCase);
+
+
+    /// <summary>折叠后隐藏子树，搜索时可直接查找被折叠的节点</summary>
+    private IEnumerable<TreeRow> VisibleRows()
+    {
+
+        var hiddenBelow = int.MaxValue;
+        foreach (var row in rows)
+        {
+            if (filter.Length > 0)
+            {
+                if (Matches(row)) yield return row;
+                continue;
+            }
+            if (row.Depth > hiddenBelow) continue;
+            hiddenBelow = collapsed.Contains(row.Span.SpanId) ? row.Depth : int.MaxValue;
+            yield return row;
+        }
+
+    }
+
+
+    /// <summary>展开或折叠单个分支</summary>
+    private void Toggle(string spanId)
+    {
+
+        if (!collapsed.Add(spanId)) collapsed.Remove(spanId);
+
+    }
+
+
+    /// <summary>切换所有分支</summary>
+    private void ToggleAll()
+    {
+
+        filter = "";
+        if (collapsed.Count == 0) collapsed.UnionWith(branches);
+        else collapsed.Clear();
+
+    }
+
+
+    /// <summary>更新详情对应的节点</summary>
+    private void Select(TraceSpan span) => selected = span;
+
+
+    /// <summary>从关联日志定位节点</summary>
+    private void Locate(string spanId)
+    {
+
+        focus = rows.Find(row => row.Span.SpanId == spanId);
+        if (focus == null)
+        {
+            Message.Warning("当前链路未包含该节点");
+            return;
+        }
+        filter = "";
+        collapsed.Clear();
+        Select(focus.Span);
+
+    }
+
+
+    /// <summary>依次定位链路中的错误节点</summary>
+    private void NextError() => Locate(errors[(errors.IndexOf(selected) + 1) % errors.Count].SpanId);
+}

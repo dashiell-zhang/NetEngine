@@ -4,11 +4,11 @@
 
 **场景示例**　运营人员查询上个月的订单列表，可使用 `ReadDatabaseContext`。刚修改订单地址就要[刷新详情](#保存后立即刷新的处理)时，改用 `DatabaseContext` 从主库读取，避免副本尚未同步时又显示旧地址。
 
-三个宿主的 `Program.cs` 负责选择连接，`Repository.Core` 提供公共注册能力。涉及多个业务库时，参见[业务模块接入](DatabaseModules.md)。
+`Client.WebAPI`、`Admin.WebAPI` 和 `TaskService` 分别在 `Program.cs` 中选择业务连接，`Repository.Core` 提供公共注册能力。涉及多个业务库时，参见[业务模块接入](DatabaseModules.md)。
 
 ## 当前实现
 
-业务 Repository 使用两个 EF Core 上下文访问本业务的同一套实体模型。日志组件另有独立写读上下文，数据库事件组件只使用自己的写上下文：
+业务 Repository 使用两个 EF Core 上下文访问本业务的同一套实体模型：
 
 | 上下文 | 职责 | 默认行为 |
 |---|---|---|
@@ -31,7 +31,9 @@
 4. 使用处理后的连接字符串注册 EF Core 上下文池，数据源和连接池由 Npgsql 提供程序管理
 5. 为读取上下文启用全局不跟踪查询
 
-因此本地开发可以暂时不配置独立读库，已经迁移的查询仍能运行；生产环境应明确配置读副本或只读账号
+因此本地开发可以暂时不配置独立业务读库，已经迁移的查询仍能运行；生产环境应明确配置读副本或只读账号
+
+组件的读取目标与业务读库相互独立。`logReadConnection` 留空时回退到日志写库，数据库事件使用自己的写上下文。[内置观测服务](ObservabilityServer.md#管理端接入)由接收端写入独立观测库，`Admin.WebAPI` 必须显式设置 `observabilityReadConnection` 才启用查询。即使没有读副本，也要指定观测库的只读连接。
 
 ## 连接字符串配置
 
@@ -181,6 +183,7 @@ public class ExampleService(DatabaseContext writeDb, ReadDatabaseContext readDb)
 |---|---|---|
 | 公共展示、普通列表、低频字典 | `ReadDatabaseContext` | 短时间旧数据通常只影响展示 |
 | 数据库日志列表 | 组件 `LogQueryService` 内部的 `ReadLogDatabaseContext` | 对应日志写库，允许最终一致 |
+| 性能监控、链路追踪和 OTLP 日志 | `ReadObservabilityDatabaseContext` | 只查询独立观测库，不回退到业务库或数据库日志库 |
 | 创建、更新、删除及其前置查询 | `DatabaseContext` | 需要实体跟踪和主库最新状态 |
 | 唯一性、存在性、并发和状态流转判断 | `DatabaseContext` | 副本延迟可能导致重复写入或错误决策 |
 | 登录、权限、密码、Token、支付和订单 | `DatabaseContext` | 属于安全或资金边界 |
@@ -229,6 +232,8 @@ WebAPI.Core 只提供健康检查管线。宿主显式注册 `DatabaseHealthChec
 检查只说明对应连接可访问，不依赖 User 表，也不代表写权限、表结构、复制延迟或分区维护均正常
 
 `Client.WebAPI` 和 `Admin.WebAPI` 通过 `/healthz` 暴露检查结果。`TaskService` 注册了读取上下文，但当前不是 HTTP 宿主，没有暴露 `/healthz`
+
+`Admin.WebAPI` 的健康检查不包含观测读连接。接收端的 `/healthz` 用于检查写入侧，管理端读取权限和查询结果需通过[实际查询](ObservabilityServer.md#管理端链路追踪)验证。
 
 使用多主机数据源后，读取健康检查只能证明当前可以从候选主机中获得一个可用连接，不代表每一个只读节点都健康。生产环境还应由数据库或监控平台分别检查节点状态、复制延迟和连接数
 

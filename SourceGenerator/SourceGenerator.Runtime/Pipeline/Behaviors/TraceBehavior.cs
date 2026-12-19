@@ -138,7 +138,7 @@ public sealed class TraceBehavior : IInvocationAsyncBehavior, IInvocationBehavio
 
 
     /// <summary>
-    /// 只记录故障类型，取消不标记为业务错误
+    /// 只记录故障类型，区分主动取消与取消异常包装的超时
     /// </summary>
     private static void RecordFailure(Activity activity, Exception exception)
     {
@@ -146,7 +146,7 @@ public sealed class TraceBehavior : IInvocationAsyncBehavior, IInvocationBehavio
         if (!activity.IsAllDataRequested)
             return;
 
-        if (exception is OperationCanceledException)
+        if (exception is OperationCanceledException { InnerException: not TimeoutException })
         {
             activity.SetTag("netengine.cancelled", true);
             return;

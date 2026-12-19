@@ -1,0 +1,713 @@
+@page "/observability/traces"
+@page "/observability/traces/{LogTraceId}"
+@implements IReuseTabsPage
+@using Application.Model.Observability
+@using System.Globalization
+@implements IDisposable
+@inject ObservationRequest Requests
+
+@if (!DrawerOnly)
+{
+<div class="trace-explorer observability-explorer" inert="@(drawerOpen || logId.HasValue)" aria-busy="@(busy ? "true" : "false")">
+    <header class="explorer-title">
+        <h1><Icon Type="branches" />@(LogTraceId == null ? "链路追踪" : "链路详情")</h1>
+        @if (LogTraceId != null)
+        {
+            <div class="title-actions">
+                <button type="button" @onclick="BackToSource"><Icon Type="arrow-left" />@(sourcePath == "observability/traces" ? "返回列表" : "返回日志")</button>
+                @if (allowed)
+                {
+                    <button type="button" title="刷新" aria-label="刷新" disabled="@busy" @onclick="RefreshAsync"><Icon Type="reload" Spin="@busy" /></button>
+                }
+            </div>
+        }
+        else if (allowed)
+        {
+            <div class="title-actions">
+                <ObservationSelect Label="时间范围" IconType="clock-circle" Options="ObservationTime.HourOptions" @bind-Value="hours" @bind-Value:after="SearchAsync" />
+                <button type="button" title="刷新" aria-label="刷新" disabled="@busy" @onclick="RefreshAsync"><Icon Type="reload" Spin="@busy" /></button>
+            </div>
+        }
+    </header>
+    @if (allowed && LogTraceId == null)
+    {
+        <form class="filters" @onsubmit="SearchAsync" @onsubmit:preventDefault>
+            <label class="keyword"><Icon Type="search" /><input @ref="searchInput" type="search" maxlength="256" aria-label="操作名称或 Trace ID" placeholder="操作名称或 Trace ID" @bind="keyword" @bind:event="oninput" /></label>
+            <div class="sources" @key="sourceRevision">
+                <ObservationFilter Label="服务名称" AllLabel="全部服务" Names="services" @bind-Value="service" @bind-Value:after="SourceChangedAsync" />
+                <ObservationFilter Label="环境" AllLabel="全部环境" IconType="cloud" Names="environments" @bind-Value="environment" @bind-Value:after="SourceChangedAsync" />
+                <ObservationFilter Label="机器名称" AllLabel="全部机器" IconType="desktop" Names="machines" @bind-Value="machineName" @bind-Value:after="SearchAsync" />
+            </div>
+            <label class="latency"><input type="number" min="0" max="2147483647" placeholder="最短耗时" aria-label="最短耗时（毫秒）" @bind="minimum" /><span>ms</span></label>
+            <label class="errors"><input type="checkbox" @bind="errorsOnly" @bind:after="SearchAsync" />仅错误</label>
+            <button class="primary" type="submit" disabled="@busy"><Icon Type="search" />查询</button>
+            <button type="button" title="重置筛选" aria-label="重置筛选" @onclick="ResetAsync"><Icon Type="undo" /></button>
+            @if (hours == 0)
+            {
+                <div class="dates">
+                    <ObservationTimeRange @bind-Start="from" @bind-End="until" />
+                </div>
+            }
+        </form>
+    }
+    @if (!drawerOpen)
+    {
+        @QueryStatus
+    }
+    @if (allowed && query != null)
+    {
+        <div class="result-meta">
+            <strong>请求列表 <span>@results.Total</span></strong>
+            <ObservationSelect Label="排序" Width="88px" Options="sortOptions" @bind-Value="sort" @bind-Value:after="ReloadFirstPageAsync" />
+            <div class="pager">
+                <ObservationSelect Label="每页条数" Width="94px" Options="pageSizeOptions" @bind-Value="pageSize" @bind-Value:after="ReloadFirstPageAsync" />
+                <button title="上一页" aria-label="上一页" disabled="@(busy || query.Page <= 1)" @onclick="() => ListAsync(query with { Page = query.Page - 1 })"><Icon Type="left" /></button>
+                <span>@query.Page / @Math.Max(1, (int)Math.Ceiling(results.Total / (double)query.PageSize))</span>
+                <button title="下一页" aria-label="下一页" disabled="@(busy || query.Page * query.PageSize >= results.Total)" @onclick="() => ListAsync(query with { Page = query.Page + 1 })"><Icon Type="right" /></button>
+            </div>
+        </div>
+        <div class="trace-rows">
+            <div class="request-row headings"><span>开始时间</span><span>入口服务 / 操作</span><span>根耗时</span><span>端到端耗时</span><span>服务 / 节点</span><span>错误</span><span>Trace ID</span></div>
+            @foreach (var row in results.List ?? [])
+            {
+                <button type="button" @key="row.TraceId" @ref="rowButtons[row.TraceId]" class="request-row @(selectedId == row.TraceId ? "chosen" : null)" aria-haspopup="dialog" aria-expanded="@(drawerOpen && selectedId == row.TraceId ? "true" : "false")" @onclick="() => OpenAsync(row.TraceId)">
+                    <time title="@row.StartTime.ToLocalTime().ToString("O")">@row.StartTime.ToLocalTime().ToString("MM-dd HH:mm:ss.fff")</time>
+                    <span class="entry"><b title="@row.Name">@row.Name</b><small>@(row.Service ?? "未标记服务")</small></span>
+                    <span class="root-time">@(row.RootDurationMs is double root ? Duration(root) : "无根节点")</span>
+                    <span class="elapsed">@Duration(row.DurationMs)<i style="width:@Percent(row.DurationMs / longest)"></i></span>
+                    <span class="counts">@row.ServiceCount / @row.SpanCount</span>
+                    <span class="status @(row.ErrorCount > 0 ? "bad" : null)">@(row.ErrorCount > 0 ? $"{row.ErrorCount} 错误" : "无错误")</span>
+                    <code title="@row.TraceId">@row.TraceId[..8]</code>
+                </button>
+            }
+            @if (results.Total == 0 && error == null)
+            {
+                <div class="empty"><Icon Type="file-search" />没有符合条件的链路<button @onclick="ResetAsync">重置筛选</button></div>
+            }
+        </div>
+    }
+    @if (LogTraceId != null && detail != null)
+    {
+        @TraceContent
+    }
+</div>
+}
+@if (allowed && LogTraceId == null)
+{
+    <Drawer Width="min(100%, var(--trace-drawer-width, max(700px, 70%)))" Closable="false" Keyboard="false" BodyStyle="height: 100%; padding: 0; overflow: hidden;" Visible="drawerOpen" OnClose="DismissDrawerAsync">
+        <Template>
+            <div @ref="drawerPanel" class="trace-explorer observability-explorer trace-drawer" tabindex="-1" role="dialog" aria-modal="true" aria-label="链路详情" inert="@(!drawerOpen || logId.HasValue)" aria-busy="@(busy ? "true" : "false")" @onkeydown="OnDrawerKeyDown">
+                <ObservationSplitter Label="调整链路抽屉宽度" Controls="@drawerBodyId" MinimumDetailWidth="700" DrawerEdge />
+                <div class="drawer-body" id="@drawerBodyId">
+                    @TraceContent
+                    @if (drawerOpen)
+                    {
+                        @QueryStatus
+                    }
+                </div>
+            </div>
+        </Template>
+    </Drawer>
+}
+@if (detail?.CanReadLogs == true)
+{
+    <Drawer Placement="DrawerPlacement.Right" Width="min(100%, clamp(380px, 30%, 640px))" Closable="false" Keyboard="false" ZIndex="1010" MaskStyle="background: rgba(17, 34, 54, .22);" BodyStyle="height: 100%; padding: 0; overflow: hidden;" Visible="logId.HasValue" OnClose="CloseLog">
+        <Template>
+            <div @ref="logPanel" class="observability-explorer log-explorer log-drawer" tabindex="-1" role="dialog" aria-modal="true" aria-label="日志详情" inert="@(!logId.HasValue)" @onkeydown="OnDrawerKeyDown">
+                @if (logId is long id)
+                {
+                    <LogInspector @key="id" Id="id" OnClose="CloseLog">
+                        <HeaderActions>
+                            <button type="button" title="在新标签打开" aria-label="在新标签打开" @onclick="() => OpenLogTab(id)"><span class="open-tab-icon" aria-hidden="true"><Icon Type="arrow-up" Rotate="45" /></span></button>
+                        </HeaderActions>
+                    </LogInspector>
+                }
+            </div>
+        </Template>
+    </Drawer>
+}
+
+@code {
+    /// <summary>列表和详情分别在当前操作区域显示查询状态</summary>
+    private RenderFragment QueryStatus => @<text>
+        @if (busy)
+        {
+            <div class="loading" role="status"><Icon Type="loading" />正在查询链路</div>
+        }
+        else if (error != null)
+        {
+            <div class="notice" role="alert">
+                <Icon Type="exclamation-circle" />@error
+                @if (permissionFailed)
+                {
+                    <button type="button" @onclick="InitializeAsync"><Icon Type="reload" />重试</button>
+                }
+                else if (selectedId != null)
+                {
+                    <button type="button" @onclick="RefreshAsync"><Icon Type="reload" />重试详情</button>
+                }
+            </div>
+        }
+    </text>;
+
+
+    /// <summary>抽屉和独立详情标签共用链路标识与瀑布图</summary>
+    private RenderFragment TraceContent => @<text>
+        <div class="detail-header">
+            <strong><Icon Type="branches" />链路详情</strong><code title="@selectedId">@selectedId</code>
+            <button title="复制 Trace ID" aria-label="复制 Trace ID" @onclick="CopyAsync"><Icon Type="copy" /></button>
+            @if (LogTraceId == null)
+            {
+                <button class="reload-detail" title="刷新链路" aria-label="刷新链路" disabled="@busy" @onclick="RefreshAsync"><Icon Type="reload" Spin="@busy" /></button>
+                <button type="button" title="在新标签打开" aria-label="在新标签打开" disabled="@(detail == null)" @onclick="OpenTraceTab"><span class="open-tab-icon" aria-hidden="true"><Icon Type="arrow-up" Rotate="45" /></span></button>
+                <button title="关闭详情" aria-label="关闭详情" @onclick="DismissDrawerAsync"><Icon Type="close" /></button>
+            }
+        </div>
+        @if (detail != null && selectedId != null)
+        {
+            <TraceWaterfall @key="detail" @ref="waterfall" Data="detail" TraceId="@selectedId" InitialSpanId="@linkedSpanId" OnOpenLog="OpenLog" />
+        }
+    </text>;
+
+
+    /// <summary>从日志或抽屉打开的独立详情标签标识，普通查询页不指定</summary>
+    [Parameter] public string? LogTraceId { get; set; }
+
+
+    /// <summary>日志页要求抽屉定位的链路和节点</summary>
+    [Parameter] public (string TraceId, string? SpanId)? LogTarget { get; set; }
+
+
+    /// <summary>由日志页承载时通知来源恢复交互</summary>
+    [Parameter] public EventCallback OnDismiss { get; set; }
+
+
+    /// <summary>日志页只使用抽屉，不创建链路查询列表</summary>
+    private bool DrawerOnly => OnDismiss.HasDelegate;
+
+    private readonly string drawerBodyId = $"trace-drawer-{Guid.NewGuid():N}";
+    private bool allowed, busy, errorsOnly, drawerOpen, drawerWasOpen, permissionFailed;
+    private string sourcePath = "observability/traces";
+    private (string TraceId, string? SpanId)? openedLogTarget;
+    private TraceWaterfall? waterfall;
+    private readonly Dictionary<string, ElementReference> rowButtons = [];
+    private ElementReference searchInput, drawerPanel;
+    private ElementReference logPanel, logTrigger;
+    private long? logId;
+    private bool logWasOpen, resumeDrawer;
+    private static readonly (string Value, string Label)[] sortOptions = [("latest", "最新优先"), ("duration", "耗时最长")];
+    private static readonly (int Value, string Label)[] pageSizeOptions = [(20, "20 条/页"), (50, "50 条/页"), (100, "100 条/页")];
+    private int pageSize = pageSizeOptions[0].Value;
+    private string sort = "latest";
+    private string? keyword, service, environment, machineName, selectedId, error;
+    private string[] services = [], environments = [], machines = [];
+    private int sourceRevision;
+    private int logRevision;
+    private string? linkedSpanId;
+    private int hours = 24, listHours;
+    private int? minimum;
+    private DateTime? from, until;
+    private (DateTimeOffset Start, DateTimeOffset End)? customWindow;
+    private TraceSearchRequest? query;
+    private PageListDto<TraceSummary> results = new();
+    private TraceDetail? detail;
+    private double longest = 1;
+    private CancellationTokenSource? pending;
+    private bool disposed;
+
+
+    /// <summary>通过短标识区分同时打开的链路详情</summary>
+    public RenderFragment GetPageTitle() => @<span>@(LogTraceId is { Length: 32 } ? $"链路 {LogTraceId[..8]}" : "链路追踪")</span>;
+
+
+    /// <summary>在独立标签中打开当前节点并记录来源标签的路由</summary>
+    private void OpenTraceTab()
+    {
+
+        var origin = NavigationManager.ToBaseRelativePath(NavigationManager.Uri).Split(['?', '#'], 2)[0];
+        NavigationManager.NavigateTo($"observability/traces/{selectedId}", new NavigationOptions { HistoryEntryState = $"{origin}:{waterfall?.SelectedSpanId}" });
+
+    }
+
+
+    /// <summary>打开日志详情抽屉并记录焦点返回位置</summary>
+    private void OpenLog((long Id, ElementReference Button) target) => (logId, logTrigger) = target;
+
+
+    /// <summary>在独立管理端标签查看当前日志</summary>
+    private void OpenLogTab(long id) => NavigationManager.NavigateTo($"observability/logs/detail/{id}");
+
+
+    /// <summary>关闭日志并保留链路中的选择和滚动位置</summary>
+    private void CloseLog() => logId = null;
+
+
+    /// <summary>返回最近一次打开该详情的链路列表或具体日志标签</summary>
+    private void BackToSource() => NavigationManager.NavigateTo(sourcePath);
+
+
+    /// <summary>日志页已校验链路权限，独立页面自行检查</summary>
+    protected override Task OnInitializedAsync()
+    {
+
+        if (DrawerOnly)
+        {
+            allowed = true;
+            Requests.AccessDenied += OnAccessDenied;
+            return Task.CompletedTask;
+        }
+        return InitializeAsync();
+
+    }
+
+
+    /// <summary>权限加载成功后按来源显示链路列表或独立详情</summary>
+    private async Task InitializeAsync()
+    {
+
+        permissionFailed = false;
+        error = null;
+        var functions = await Requests.LoadFunctionsAsync();
+        if (disposed) return;
+        if (functions == null)
+        {
+            permissionFailed = true;
+            error = ObservationRequest.PermissionError;
+            return;
+        }
+        allowed = functions.Contains(ObservationRequest.Traces);
+        if (!allowed)
+        {
+            error = "当前账号无查看权限或未启用链路查询";
+            return;
+        }
+        if (LogTraceId != null && (LogTraceId.Length != 32 || !LogTraceId.All(Uri.IsHexDigit)))
+        {
+            allowed = false;
+            error = "Trace ID 须为 32 位十六进制字符";
+            return;
+        }
+        var now = DateTime.Now;
+        until = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0);
+        from = until.Value.AddHours(-1);
+        NavigationManager.LocationChanged += OnLocationChanged;
+        Requests.AccessDenied += OnAccessDenied;
+        await (LinkedTrace(NavigationManager.Uri, NavigationManager.HistoryEntryState) ?? RefreshAsync());
+
+    }
+
+
+    /// <summary>仅在日志页打开新目标时读取链路，离开时同时收起两层抽屉</summary>
+    protected override Task OnParametersSetAsync()
+    {
+
+        if (!DrawerOnly) return Task.CompletedTask;
+        if (LogTarget is { } target)
+        {
+            if (drawerOpen && openedLogTarget == target) return Task.CompletedTask;
+            openedLogTarget = target;
+            return OpenAsync(target.TraceId, target.SpanId);
+        }
+        openedLogTarget = null;
+        logId = null;
+        logWasOpen = false;
+        CloseDrawer();
+        return Task.CompletedTask;
+
+    }
+
+
+    /// <summary>链路被拒时清空列表和详情，仅日志被拒时移除嵌入的日志与抽屉</summary>
+    private void OnAccessDenied(string function)
+    {
+
+        if (function == ObservationRequest.Traces)
+        {
+            pending?.Cancel();
+            ClearResults();
+            services = environments = machines = [];
+            service = environment = machineName = keyword = null;
+            sourceRevision++;
+            error = "当前账号无查看权限或未启用链路查询";
+        }
+        else if (function == ObservationRequest.Logs)
+        {
+            logRevision++;
+            if (detail?.CanReadLogs != true) return;
+            linkedSpanId = waterfall?.SelectedSpanId;
+            detail = WithoutLogs(detail);
+            if (logId.HasValue) Message.Warning("当前账号无日志查询权限");
+        }
+        else return;
+        logId = null;
+        logWasOpen = resumeDrawer = false;
+        _ = InvokeAsync(StateHasChanged);
+
+    }
+
+
+    /// <summary>导航时收起日志且不再聚焦旧按钮，切回原标签时恢复链路抽屉</summary>
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args)
+    {
+
+        var path = NavigationManager.ToBaseRelativePath(args.Location);
+        if (logId.HasValue)
+        {
+            resumeDrawer = drawerOpen;
+            logId = null;
+            logWasOpen = false;
+            _ = InvokeAsync(StateHasChanged);
+        }
+        if (drawerOpen && path != "observability/traces")
+        {
+            CloseDrawer();
+            _ = InvokeAsync(StateHasChanged);
+        }
+        else if (resumeDrawer && path == "observability/traces")
+        {
+            resumeDrawer = false;
+            drawerOpen = true;
+            _ = InvokeAsync(StateHasChanged);
+        }
+        if (LinkedTrace(args.Location, args.HistoryEntryState) is { } task)
+            _ = InvokeAsync(async () =>
+            {
+                StateHasChanged();
+                await task;
+                StateHasChanged();
+            });
+
+    }
+
+
+    /// <summary>还原监控查询窗口、服务、环境和机器，或按详情入口记录返回目标并定位节点</summary>
+    private Task? LinkedTrace(string location, string? state)
+    {
+
+        if (state == null) return null;
+        var path = NavigationManager.ToBaseRelativePath(location);
+        if (LogTraceId != null)
+        {
+            if (path != $"observability/traces/{LogTraceId}") return null;
+            var target = state.Split(':', 2);
+            if (target is not [var origin, var span] || !System.Text.RegularExpressions.Regex.IsMatch(origin,
+                @"\Aobservability/(?:traces|logs(?:/detail/[0-9]{1,19}|/trace/[0-9a-fA-F]{32}/[0-9]{8}|/span/[0-9a-fA-F]{32}/[0-9a-fA-F]{16}/[0-9]{8})?)\z")) return null;
+            sourcePath = origin;
+            return OpenAsync(LogTraceId, span.Length == 16 && span.All(Uri.IsHexDigit) ? span : null);
+        }
+        const string prefix = "metrics:";
+        if (path != "observability/traces" || !state.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        MetricQueryRequest? source;
+        try
+        {
+            source = System.Text.Json.JsonSerializer.Deserialize<MetricQueryRequest>(state.AsSpan(prefix.Length));
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+        if (source == null || source.Service?.Length > 256 || source.Environment?.Length > 256 || source.MachineName?.Length > 256 || source.StartTime == default ||
+            source.StartTime >= source.EndTime || source.EndTime - source.StartTime > TimeSpan.FromDays(7)) return null;
+        hours = 0;
+        from = source.StartTime.LocalDateTime;
+        until = source.EndTime.LocalDateTime;
+        service = source.Service;
+        environment = source.Environment;
+        machineName = source.MachineName;
+        machines = [];
+        sourceRevision++;
+        keyword = null;
+        minimum = null;
+        errorsOnly = false;
+        sort = "latest";
+        return ListAsync(new() { StartTime = source.StartTime, EndTime = source.EndTime, Service = service, Environment = environment, MachineName = machineName, PageSize = pageSize });
+
+    }
+
+
+    /// <summary>切换服务或环境时重置机器筛选</summary>
+    private Task SourceChangedAsync()
+    {
+
+        machineName = null;
+        machines = [];
+        return SearchAsync();
+
+    }
+
+
+    /// <summary>完整标识直接定位链路，其余按筛选条件查找</summary>
+    private async Task SearchAsync()
+    {
+
+        var term = keyword?.Trim();
+        if (term?.Length == 32 && term.All(Uri.IsHexDigit))
+        {
+            RestoreFilters();
+            await OpenAsync(term.ToLowerInvariant());
+            return;
+        }
+        var end = DateTimeOffset.Now;
+        var start = end.AddHours(-hours);
+        if (hours == 0 && !ObservationTime.TryRange(from, until, out start, out end, customWindow?.Start, customWindow?.End))
+        {
+            pending?.Cancel();
+            ClearResults();
+            error = ObservationTime.InvalidRange;
+            return;
+        }
+        await ListAsync(new() { StartTime = start, EndTime = end, Service = service, Environment = environment, MachineName = machineName, Operation = term, MinDurationMs = minimum ?? 0, ErrorsOnly = errorsOnly, SlowestFirst = sort == "duration", PageSize = pageSize });
+
+    }
+
+
+    /// <summary>固定分页窗口，仅加载请求摘要</summary>
+    private Task ListAsync(TraceSearchRequest request) => LoadAsync(async token =>
+    {
+        ClearResults();
+        listHours = hours;
+        customWindow = hours == 0 ? (request.StartTime, request.EndTime) : null;
+        using var message = await Http.PostAsJsonAsync("Trace/Search", request, token);
+        message.EnsureSuccessStatusCode();
+        var response = await message.Content.ReadFromJsonAsync<TraceSearchResponse>(JsonHelper.DeserializeOpts, token);
+        token.ThrowIfCancellationRequested();
+        if (response == null) throw new System.Text.Json.JsonException();
+        query = request;
+        services = response.Services;
+        environments = response.Environments;
+        machines = response.MachineNames;
+        results = response.Page;
+        longest = Math.Max(0.000001, results.List is { Count: > 0 } ? results.List.Max(row => row.DurationMs) : 1);
+    });
+
+
+    /// <summary>移除关联日志及其数量提示，保留可访问的节点</summary>
+    private static TraceDetail WithoutLogs(TraceDetail value) => value with { Logs = [], MoreLogs = false, CanReadLogs = false };
+
+
+    /// <summary>读取指定链路，忽略请求期间已失去权限的日志，临时失败时保留重试目标</summary>
+    private Task OpenAsync(string traceId, string? spanId = null) => LoadAsync(async token =>
+    {
+        drawerOpen = LogTraceId == null;
+        selectedId = traceId;
+        linkedSpanId = spanId;
+        try
+        {
+            var revision = logRevision;
+            var value = await Http.GetFromJsonAsync<TraceDetail>($"Trace/GetTrace?traceId={traceId}", JsonHelper.DeserializeOpts, token)
+                ?? throw new System.Text.Json.JsonException();
+            token.ThrowIfCancellationRequested();
+            detail = revision == logRevision ? value : WithoutLogs(value);
+            if (revision == logRevision && !value.CanReadLogs) Requests.Deny(ObservationRequest.Logs);
+        }
+        catch (HttpRequestException exception) when (exception.StatusCode == System.Net.HttpStatusCode.NotFound && query != null)
+        {
+            token.ThrowIfCancellationRequested();
+            drawerOpen = false;
+            selectedId = null;
+            error = "未找到该链路，数据可能已过期";
+        }
+        catch (Exception exception) when (ObservationRequest.IsTransient(exception))
+        {
+            token.ThrowIfCancellationRequested();
+            error = $"链路 {traceId[..8]} 的详情暂时无法加载";
+        }
+    });
+
+
+    /// <summary>清除不再匹配的结果，保留筛选输入供重试</summary>
+    private void ClearResults()
+    {
+
+        query = null;
+        rowButtons.Clear();
+        results = new();
+        selectedId = null;
+        linkedSpanId = null;
+        detail = null;
+        drawerOpen = false;
+
+    }
+
+
+    /// <summary>取消过期请求，查询失败时清除不再可靠的结果</summary>
+    private async Task LoadAsync(Func<CancellationToken, Task> load)
+    {
+
+        pending?.Cancel();
+        using var operation = new CancellationTokenSource();
+        pending = operation;
+        busy = true;
+        error = null;
+        detail = null;
+        try
+        {
+            await load(operation.Token);
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            if (operation.IsCancellationRequested || Requests.HandleDenied(exception, ObservationRequest.Traces)) return;
+            var notFound = exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound };
+            if (!DrawerOnly) ClearResults();
+            error = notFound ? "未找到该链路，数据可能已过期" : "链路查询失败，请检查访问权限或稍后重试";
+        }
+        finally
+        {
+            if (pending == operation)
+            {
+                pending = null;
+                busy = false;
+            }
+        }
+
+    }
+
+
+    /// <summary>刷新详情保留当前节点，重试沿用上次目标，列表按当前筛选刷新</summary>
+    private Task RefreshAsync()
+    {
+
+        var traceId = LogTraceId ?? (drawerOpen ? selectedId : null);
+        if (traceId == null) return SearchAsync();
+        var spanId = detail == null ? linkedSpanId : waterfall?.SelectedSpanId;
+        return OpenAsync(traceId, spanId);
+
+    }
+
+
+    /// <summary>切换排序或每页条数后按原查询条件加载第一页</summary>
+    private Task ReloadFirstPageAsync() => ListAsync(query! with { Page = 1, PageSize = pageSize, SlowestFirst = sort == "duration" });
+
+
+    /// <summary>手工直查时在抽屉背后保留原列表的已提交条件</summary>
+    private void RestoreFilters()
+    {
+
+        keyword = query?.Operation;
+        if (query == null) return;
+        service = query.Service;
+        environment = query.Environment;
+        machineName = query.MachineName;
+        minimum = query.MinDurationMs == 0 ? null : query.MinDurationMs;
+        errorsOnly = query.ErrorsOnly;
+        hours = listHours;
+        if (hours == 0)
+        {
+            from = query.StartTime.LocalDateTime;
+            until = query.EndTime.LocalDateTime;
+        }
+
+    }
+
+
+    /// <summary>抽屉开合时转移焦点，避免打断列表和其他标签的滚动位置</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+
+        if (logWasOpen != logId.HasValue)
+        {
+            logWasOpen = logId.HasValue;
+            await (logWasOpen ? logPanel : logTrigger).FocusAsync(preventScroll: true);
+        }
+        if (drawerWasOpen == drawerOpen) return;
+        drawerWasOpen = drawerOpen;
+        if (drawerOpen) await drawerPanel.FocusAsync(preventScroll: true);
+        else if (!DrawerOnly && NavigationManager.ToBaseRelativePath(NavigationManager.Uri) == "observability/traces")
+        {
+            var target = selectedId != null && rowButtons.TryGetValue(selectedId, out var row) ? row : searchInput;
+            await target.FocusAsync(preventScroll: true);
+        }
+
+    }
+
+
+    /// <summary>按 Esc 只关闭最上层的详情</summary>
+    private async Task OnDrawerKeyDown(KeyboardEventArgs args)
+    {
+
+        if (args.Key != "Escape" || args.Repeat) return;
+        if (logId.HasValue) CloseLog();
+        else await DismissDrawerAsync();
+
+    }
+
+
+    /// <summary>手动关闭链路详情时通知日志页恢复焦点</summary>
+    private Task DismissDrawerAsync()
+    {
+
+        CloseDrawer();
+        return OnDismiss.InvokeAsync();
+
+    }
+
+
+    /// <summary>收起详情并取消未完成的读取，保留列表位置和最近选择</summary>
+    private void CloseDrawer()
+    {
+
+        if (!drawerOpen) return;
+        drawerOpen = false;
+        pending?.Cancel();
+        error = null;
+
+    }
+
+
+    /// <summary>恢复默认时间范围与排序</summary>
+    private Task ResetAsync()
+    {
+
+        hours = 24;
+        keyword = service = environment = machineName = null;
+        minimum = null;
+        errorsOnly = false;
+        sort = "latest";
+        return SearchAsync();
+
+    }
+
+
+    /// <summary>复制完整链路标识</summary>
+    private async Task CopyAsync()
+    {
+
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", selectedId);
+            Message.Success("已复制 Trace ID");
+        }
+        catch (JSException)
+        {
+            Message.Error("浏览器未允许访问剪贴板");
+        }
+
+    }
+
+
+    /// <summary>按耗时选择显示单位</summary>
+    internal static string Duration(double ms) => ms switch
+    {
+        >= 1000 => $"{ms / 1000:0.###} s",
+        >= 1 => $"{ms:0.##} ms",
+        >= 0.001 => $"{ms * 1000:0.##} μs",
+        _ => $"{ms * 1000000:0} ns"
+    };
+
+
+    /// <summary>生成与当前语言无关的百分比</summary>
+    internal static string Percent(double value) => (value * 100).ToString("0.######", CultureInfo.InvariantCulture) + "%";
+
+
+    /// <summary>退出页面时停止监听跳转并中止读取</summary>
+    public void Dispose()
+    {
+
+        disposed = true;
+        NavigationManager.LocationChanged -= OnLocationChanged;
+        Requests.AccessDenied -= OnAccessDenied;
+        pending?.Cancel();
+
+    }
+}

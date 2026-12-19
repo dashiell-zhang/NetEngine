@@ -25,7 +25,23 @@ public class UserContextService
     #region 对外访问函数
     public Task<UserDto?> GetUser() => _user.Value;
 
-    public Task<List<string>> GetFunctionList() => _functionList.Value;
+
+    /// <summary>共享权限请求，失败时仅移除本次缓存以便下次重新加载</summary>
+    public async Task<List<string>> GetFunctionList()
+    {
+
+        var current = _functionList;
+        try
+        {
+            return await current.Value;
+        }
+        catch
+        {
+            Interlocked.CompareExchange(ref _functionList, CreateFunctionListLazy(), current);
+            throw;
+        }
+
+    }
     #endregion
 
 

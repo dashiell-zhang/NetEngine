@@ -37,7 +37,7 @@
 
 ## DBA 管理的分区表与启动识别
 
-xmin 保存适配与分区维护独立决定：三个服务端宿主在注册上下文池之前，使用写库连接执行一次只读目录查询，生成 `PartitionTableSnapshot`。实际 `pg_class.relkind = 'p'` 的表自动参与 xmin 适配，不要求实体具有 `[PartitionTable]`；只有显式分区声明才生成分区专用迁移元数据并进入自动维护。未声明实体仍遵循 EF 常规模型和迁移规则，自动识别不会将其排除出 Migration
+xmin 保存适配与分区维护独立决定：写入宿主在注册上下文池之前，使用写库连接执行一次只读目录查询，生成 `PartitionTableSnapshot`。实际 `pg_class.relkind = 'p'` 的表自动参与 xmin 适配，不要求实体具有 `[PartitionTable]`；只有显式分区声明才生成分区专用迁移元数据并进入自动维护。未声明实体仍遵循 EF 常规模型和迁移规则，自动识别不会将其排除出 Migration
 
 | 实际表结构 | 实体声明 | 保存行为 | 分区维护 |
 |---|---|---|---|
@@ -135,7 +135,7 @@ dotnet build Repository/Repository.csproj
 
 ### 4. 创建 Migration
 
-`Repository.Tool` 的业务和日志设计时工厂启用 `UsePostgreSqlPartitioning()`，离线建模不加载运行时快照。核对 Repository.Tool/appsettings.json，并使用明确的写上下文创建 Migration，详见 [数据库工具](RepositoryTool.md)：
+`Repository.Tool` 的业务、日志和观测设计时工厂启用 `UsePostgreSqlPartitioning()`，离线建模不加载运行时快照。核对 Repository.Tool/appsettings.json，并使用明确的写上下文创建 Migration，详见 [数据库工具](RepositoryTool.md)：
 
 ```powershell
 dotnet ef migrations add AddVisitLog --project Repository.Tool --startup-project Repository.Tool --context Repository.DatabaseContext --configuration Debug
@@ -231,7 +231,7 @@ EF Core 模型和 Migration 使用 `PartitionTable:Interval` 保存整数数量�
 
 `CD.RowVersion` 使用 `[Timestamp] uint`，映射到 PostgreSQL 系统列 `xmin`。沿用普通表的查询、新增、更新、删除及同步/异步 `SaveChanges` 即可：分区新增会在同一事务内批量回读真实 xmin，更新和删除保留原生并发检查，无需业务代码手工回填版本
 
-三个服务端宿主已为业务写读上下文及日志写上下文配置分区快照和保存扩展；日志仅查询入口不需要快照。新增宿主时，为每个写入目标加载对应快照，再注册该具体上下文及其池化工厂：
+业务读写上下文、日志写上下文和观测写上下文已配置分区快照和保存扩展；日志和观测的仅查询入口不需要快照。新增宿主时，为每个写入目标加载对应快照，再注册该具体上下文及其池化工厂：
 
 ```csharp
 using Repository.Core.Extensions;
@@ -242,7 +242,7 @@ services.AddPostgreSqlContext<DatabaseContext>(writeConnectionString,
     snapshot: snapshot, migrationHistoryTable: DatabaseContext.MigrationHistoryTable);
 ```
 
-`Repository.Tool` 的业务和日志设计时工厂使用无参数的 `UsePostgreSqlPartitioning()` 进行离线建模和迁移 SQL 生成。加载分区快照后，独立工具才可以通过 `SaveChanges` 写入分区表
+`Repository.Tool` 的业务、日志和观测设计时工厂使用无参数的 `UsePostgreSqlPartitioning()` 进行离线建模和迁移 SQL 生成。加载分区快照后，独立工具才可以通过 `SaveChanges` 写入分区表
 
 #### 实体与保存约定
 
@@ -327,11 +327,15 @@ UTC+8 只影响时间边界的计算和名称。最终 PostgreSQL 范围仍由�
 6. 保证当前雪花 ID 有可写分区
 7. 保证当前分区之后至少存在三个连续子分区
 
+维护按父表独立执行。单表失败时，只要连接仍然打开且未取消，服务就会继续检查其余父表，在本轮结束后汇总报告失败，并在后续周期重试。连接断开或收到取消请求时停止本轮维护
+
 如果所有服务端宿主停机跨越多个周期，后台服务会在任一宿主恢复后从数据库实际最右上界按当前 Attribute 策略向前补齐。已有分区可以使用不同粒度，但从当前写入范围到预建范围必须连续；自动维护不会修复最右边界之前的历史空洞
 
 单张父表一次最多创建 32 个子分区。超过安全上限时，该父表在本轮不会创建任何分区，需要人工确认停机跨度和目标粒度后先补充部分范围，再恢复自动维护
 
 自动维护只向前创建，不会自动补充早于最老已有分区的范围，也不会删除历史分区
+
+仅在指定实体需要整体清理时显式调用 `PartitionMaintenanceService<TContext>.DropExpiredPartitionsAsync<TEntity>(retentionDays, cancellationToken)`。正整数天数按雪花 ID 时间计算，实际范围上界不晚于截止时刻、与父表同一 schema 的直接子分区会被分离并删除。清理和建分区共用逐表锁，删除不可撤销。[观测接收端](ObservabilityServer.md) 单独注册此保留任务，普通分区注册不会启用删除。
 
 三个后续分区表示三个实际范围。例如月策略会预建后续三个自然月，年策略会预建后续三个自然年；过渡分区存在时也计为一个实际范围
 

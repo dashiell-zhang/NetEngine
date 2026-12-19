@@ -55,7 +55,7 @@ public sealed class PartitionMaintenanceService<TContext>(TContext db, IDistribu
 
 
     /// <summary>
-    /// 检查全部已声明分区实体并保证当前写入范围及三个后续范围存在
+    /// 逐表检查当前写入范围及三个后续范围，完成本轮后汇总单表维护错误
     /// </summary>
     /// <param name="cancellationToken">取消任务的令牌</param>
     public async Task EnsurePartitionsAsync(CancellationToken cancellationToken = default)
@@ -75,11 +75,24 @@ public sealed class PartitionMaintenanceService<TContext>(TContext db, IDistribu
             {
                 await connection.OpenAsync(cancellationToken);
             }
+            List<Exception> failures = [];
             foreach (var definition in definitions)
             {
-                var parent = await LoadParentAsync(connection, definition, cancellationToken);
-                var resolved = new PartitionTableDefinition(parent.Schema, parent.Name, definition.KeyColumnName, definition.Interval, definition.Unit);
-                await EnsurePartitionAsync(resolved, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var parent = await LoadParentAsync(connection, definition, cancellationToken);
+                    var resolved = new PartitionTableDefinition(parent.Schema, parent.Name, definition.KeyColumnName, definition.Interval, definition.Unit);
+                    await MaintainPartitionAsync(resolved, null, cancellationToken);
+                }
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested && connection.State == ConnectionState.Open)
+                {
+                    failures.Add(new InvalidOperationException($"分区表 {definition.Schema ?? "<search_path>"}.{definition.TableName} 维护失败", exception));
+                }
+            }
+            if (failures.Count > 0)
+            {
+                throw new AggregateException("部分 PostgreSQL 分区表维护失败", failures);
             }
         }
         finally
@@ -94,9 +107,83 @@ public sealed class PartitionMaintenanceService<TContext>(TContext db, IDistribu
 
 
     /// <summary>
-    /// 按共享数据库、Schema 和父表标识协调单张表的分区维护
+    /// 只读检查全部声明的分区父表是否允许插入且覆盖指定雪花 ID
     /// </summary>
-    private async Task EnsurePartitionAsync(PartitionTableDefinition definition, CancellationToken cancellationToken)
+    public async Task<bool> CanWritePartitionsAsync(long id, CancellationToken cancellationToken = default)
+    {
+
+        var definitions = GetPartitionDefinitions();
+        if (definitions.Count == 0)
+        {
+            return false;
+        }
+
+        await db.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            var connection = db.Database.GetDbConnection();
+            foreach (var definition in definitions)
+            {
+                var parent = await LoadParentAsync(connection, definition, cancellationToken);
+                ValidateParent(definition, parent);
+                if (!parent.CanInsert)
+                {
+                    return false;
+                }
+
+                var partitions = await LoadPartitionsAsync(connection, parent, cancellationToken);
+                if (!partitions.Any(partition => partition.StartId <= id && id < partition.EndId))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+
+    }
+
+
+    /// <summary>
+    /// 仅清理指定分区实体已完全超出保留期的直接子表
+    /// </summary>
+    public async Task DropExpiredPartitionsAsync<TEntity>(int retentionDays, CancellationToken cancellationToken = default) where TEntity : class
+    {
+
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(retentionDays);
+        var epoch = DateTimeOffset.FromUnixTimeMilliseconds(SnowflakeIdLayout.EpochMilliseconds);
+        if (retentionDays > (DateTimeOffset.UtcNow - epoch).TotalDays)
+            return;
+
+        var entity = db.Model.FindEntityType(typeof(TEntity));
+        if (entity is null || !PartitionTableDefinition.TryCreate(entity, out var definition) || definition is null)
+        {
+            throw new InvalidOperationException($"{typeof(TEntity).Name} 未声明分区策略");
+        }
+
+        await db.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            var parent = await LoadParentAsync(db.Database.GetDbConnection(), definition, cancellationToken);
+            var resolved = new PartitionTableDefinition(parent.Schema, parent.Name, definition.KeyColumnName, definition.Interval, definition.Unit);
+            await MaintainPartitionAsync(resolved, retentionDays, cancellationToken);
+        }
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+
+    }
+
+
+    /// <summary>
+    /// 按共享数据库、Schema 和父表标识协调单张表的分区维护与清理
+    /// </summary>
+    private async Task MaintainPartitionAsync(PartitionTableDefinition definition, int? retentionDays, CancellationToken cancellationToken)
     {
 
         await using var lockHandle = await distributedLock.TryLockAsync($"{LockName}:{databaseIdentity}:{db.Database.GetDbConnection().Database}:{definition.Schema}:{definition.TableName}", LockLease, cancellationToken: cancellationToken);
@@ -125,7 +212,14 @@ public sealed class PartitionMaintenanceService<TContext>(TContext db, IDistribu
                 }
 
                 var utcNow = DateTimeOffset.UtcNow;
-                await EnsureTableAsync(connection, definition, utcNow, operationCancellationToken);
+                if (retentionDays is int days)
+                {
+                    await DropExpiredAsync(connection, definition, utcNow.AddDays(-days), operationCancellationToken);
+                }
+                else
+                {
+                    await EnsureTableAsync(connection, definition, utcNow, operationCancellationToken);
+                }
 
                 operationCancellationToken.ThrowIfCancellationRequested();
             }
@@ -294,6 +388,35 @@ public sealed class PartitionMaintenanceService<TContext>(TContext db, IDistribu
 
 
     /// <summary>
+    /// 按真实分区上界清理，分离与删除在同一事务中执行，不级联删除依赖对象
+    /// </summary>
+    private async Task DropExpiredAsync(DbConnection connection, PartitionTableDefinition definition, DateTimeOffset cutoff, CancellationToken cancellationToken)
+    {
+
+        var parent = await LoadParentAsync(connection, definition, cancellationToken);
+        ValidateParent(definition, parent);
+        var partitions = await LoadPartitionsAsync(connection, parent, cancellationToken);
+        ValidateRanges(definition, partitions);
+        if (cutoff.ToUnixTimeMilliseconds() <= SnowflakeIdLayout.EpochMilliseconds)
+            return;
+        var cutoffId = SnowflakeIdLayout.GetMinIdByTime(cutoff);
+        var table = $"{QuoteIdentifier(parent.Schema)}.{QuoteIdentifier(parent.Name)}";
+        foreach (var partition in partitions.Where(item => item.EndId <= cutoffId && item.Schema == parent.Schema))
+        {
+            var child = $"{QuoteIdentifier(partition.Schema)}.{QuoteIdentifier(partition.Name)}";
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = $"ALTER TABLE {table} DETACH PARTITION {child}; DROP TABLE {child};";
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            logger.LogInformation("已清理过期分区 {Partition}，父表 {Parent}，上界 {EndId}", child, table, partition.EndId);
+        }
+
+    }
+
+
+    /// <summary>
     /// 查询并验证 PostgreSQL 分区父表信息
     /// </summary>
     /// <param name="connection">已打开的数据库连接</param>
@@ -309,7 +432,9 @@ public sealed class PartitionMaintenanceService<TContext>(TContext db, IDistribu
                    partitioned.partstrat::text,
                    partitioned.partnatts,
                    partitioned.partexprs IS NULL,
-                   partition_attribute.attname
+                   partition_attribute.attname,
+                   pg_catalog.current_setting('transaction_read_only') = 'off'
+                       AND pg_catalog.has_table_privilege(parent.oid, 'INSERT')
             FROM pg_catalog.pg_partitioned_table AS partitioned
             INNER JOIN pg_catalog.pg_class AS parent ON parent.oid = partitioned.partrelid
             INNER JOIN pg_catalog.pg_namespace AS parent_namespace ON parent_namespace.oid = parent.relnamespace
@@ -340,7 +465,8 @@ public sealed class PartitionMaintenanceService<TContext>(TContext db, IDistribu
             reader.GetString(2),
             reader.GetInt16(3),
             reader.GetBoolean(4),
-            reader.IsDBNull(5) ? null : reader.GetString(5));
+            reader.IsDBNull(5) ? null : reader.GetString(5),
+            reader.GetBoolean(6));
 
     }
 
@@ -687,7 +813,8 @@ public sealed class PartitionMaintenanceService<TContext>(TContext db, IDistribu
     /// <param name="KeyColumnCount">分区键列数量</param>
     /// <param name="UsesDirectColumns">分区键是否只使用直接列</param>
     /// <param name="KeyColumnName">直接分区键列名称</param>
-    private sealed record PartitionParent(string Schema, string Name, string Strategy, short KeyColumnCount, bool UsesDirectColumns, string? KeyColumnName);
+    /// <param name="CanInsert">当前连接是否可写且具备父表插入权限</param>
+    private sealed record PartitionParent(string Schema, string Name, string Strategy, short KeyColumnCount, bool UsesDirectColumns, string? KeyColumnName, bool CanInsert);
 
 
     /// <summary>

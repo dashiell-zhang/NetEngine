@@ -1,0 +1,176 @@
+@using Application.Model.Observability
+@using SkiaSharp
+@using SkiaSharp.Views.Blazor
+@using System.Globalization
+
+<section class="metric-chart" aria-label="@Title">
+    <header>
+        <h3>@Title</h3>
+        <span>@Unit</span>
+        @if (active is int index)
+        {
+            <time>@Period(Data.Buckets[index])</time>
+        }
+    </header>
+    <div class="legends">
+        @foreach (var curve in Curves)
+        {
+            var value = curve.Read(active is int number ? Data.Buckets[number] : Data.Summary);
+            <span><i style="background:@curve.Color"></i>@curve.Name <b>@Format(value)</b></span>
+        }
+    </div>
+    @if (samples.Length == 0)
+    {
+        <div class="no-series"><Icon Type="minus" />暂无采样</div>
+    }
+    else
+    {
+        <div class="chart-grid">
+            <div class="axis"><span>@Format(maximum)</span><span>@Format(maximum / 2)</span><span>0</span></div>
+            <div class="plot">
+                <SKCanvasView OnPaintSurface="Paint" style="width:100%; height:100%; display:block" />
+                @foreach (var position in samples)
+                {
+                    var item = Data.Buckets[position];
+                    var slot = slots[position];
+                    <button class="hit @(active == position ? "current" : null)" style="left:@Traces.Percent(slot.Center);width:@Traces.Percent(slot.Width)" title="@Hint(item)" aria-label="@Hint(item)" @onmouseenter="() => active = position" @onmouseleave="() => active = null" @onfocus="() => active = position" @onblur="() => active = null" @onclick="() => InspectAsync(position)"></button>
+                }
+            </div>
+            <div class="dates"><span>@Tick(Data.Summary.StartTime)</span><span>@Tick(midpoint)</span><span>@Tick(Data.Summary.EndTime)</span></div>
+        </div>
+    }
+</section>
+
+@code {
+    /// <summary>图表显示的性能维度</summary>
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+
+
+    /// <summary>同一纵轴的单位</summary>
+    [Parameter, EditorRequired] public string Unit { get; set; } = "";
+
+
+    /// <summary>完整查询窗口及时间分桶</summary>
+    [Parameter, EditorRequired] public MetricQueryResponse Data { get; set; } = null!;
+
+
+    /// <summary>当前图表的固定曲线</summary>
+    [Parameter, EditorRequired] public Curve[] Curves { get; set; } = [];
+
+
+    /// <summary>进入指定采样时段</summary>
+    [Parameter] public EventCallback<MetricBucket> OnZoom { get; set; }
+
+
+    /// <summary>图例、颜色与指标取值</summary>
+    public sealed record Curve(string Name, string Color, Func<MetricBucket, double?> Read);
+
+    private int? active;
+    private int[] samples = [];
+    private (double Center, double Width)[] slots = [];
+    private DateTimeOffset midpoint;
+    private double maximum;
+
+
+    /// <summary>按实际时长定位各桶和中间刻度，保留可选的零值采样</summary>
+    protected override void OnInitialized()
+    {
+
+        var start = Data.Summary.StartTime;
+        var duration = Data.Summary.EndTime - start;
+        midpoint = start + duration / 2;
+        slots = Data.Buckets.Select(item =>
+        {
+            var width = (item.EndTime - item.StartTime) / duration;
+            return ((item.StartTime - start) / duration + width / 2, width);
+        }).ToArray();
+        samples = Enumerable.Range(0, Data.Buckets.Count).Where(index => Curves.Any(curve => curve.Read(Data.Buckets[index]).HasValue)).ToArray();
+        var peak = Curves.Max(curve => Data.Buckets.Max(curve.Read)) ?? 0;
+        var step = peak > 0 ? Math.Pow(10, Math.Floor(Math.Log10(peak))) : 1;
+        maximum = peak > 0 ? Math.Ceiling(peak / step) * step : 1;
+
+    }
+
+
+    /// <summary>在连续时段间连线，独立采样绘制短柱和圆点</summary>
+    private void Paint(SKPaintSurfaceEventArgs args)
+    {
+
+        var canvas = args.Surface.Canvas;
+        canvas.Clear(SKColors.Transparent);
+        var scale = Math.Max(1f, args.Info.Height / 132f);
+        var height = args.Info.Height - 10 * scale;
+        using var paint = new SKPaint { IsAntialias = true, StrokeCap = SKStrokeCap.Round };
+        foreach (var curve in Curves)
+        {
+            var color = SKColor.Parse(curve.Color);
+            SKPoint? previous = null;
+            for (var index = 0; index < Data.Buckets.Count; index++)
+            {
+                if (curve.Read(Data.Buckets[index]) is not double value)
+                {
+                    previous = null;
+                    continue;
+                }
+                var slot = slots[index];
+                var position = new SKPoint((float)(slot.Center * args.Info.Width), (float)((1 - value / maximum) * height) + 5 * scale);
+                var isolated = previous == null && (index == Data.Buckets.Count - 1 || curve.Read(Data.Buckets[index + 1]) == null);
+                if (isolated)
+                {
+                    paint.Color = color.WithAlpha(55);
+                    paint.StrokeWidth = Math.Clamp((float)(slot.Width * args.Info.Width), 3 * scale, 12 * scale);
+                    canvas.DrawLine(position.X, position.Y, position.X, height + 5 * scale, paint);
+                }
+                paint.Color = color;
+                paint.StrokeWidth = 2 * scale;
+                if (previous is SKPoint last) canvas.DrawLine(last, position, paint);
+                canvas.DrawCircle(position, (isolated ? 4 : 2) * scale, paint);
+                previous = position;
+            }
+        }
+
+    }
+
+
+    /// <summary>小于一分钟的取值仅定位，不再缩小时间范围</summary>
+    private Task InspectAsync(int index)
+    {
+
+        active = index;
+        return CanZoom ? OnZoom.InvokeAsync(Data.Buckets[index]) : Task.CompletedTask;
+
+    }
+
+
+    /// <summary>是否可按整分钟缩小当前窗口</summary>
+    private bool CanZoom => Data.Summary.EndTime - Data.Summary.StartTime > TimeSpan.FromMinutes(1);
+
+
+    /// <summary>以本地时间标示坐标刻度，保留非整分钟中点的秒数</summary>
+    private string Tick(DateTimeOffset time)
+    {
+
+        var format = Data.IntervalSeconds >= 900 ? "MM-dd HH:mm" : "HH:mm";
+        if (Data.IntervalSeconds < 60 || time.Second != 0) format += ":ss";
+        return time.ToLocalTime().ToString(format);
+
+    }
+
+
+    /// <summary>标出悬停时间范围</summary>
+    private static string Period(MetricBucket item) => $"{item.StartTime.ToLocalTime():MM-dd HH:mm:ss} - {item.EndTime.ToLocalTime():HH:mm:ss}";
+
+
+    /// <summary>用时间及实测值标记每个可选时段</summary>
+    private string Hint(MetricBucket item) => $"{Period(item)} · {string.Join(" / ", Curves.Select(curve => $"{curve.Name} {Format(curve.Read(item))}"))}{(CanZoom ? " · 放大时段" : "")}";
+
+
+    /// <summary>对低频采样保留有效数字，不将缺失显示成零</summary>
+    internal static string Format(double? value) => value switch
+    {
+        null => "--",
+        > 0 and < 0.000001 => "<0.000001",
+        > 0 and < 0.01 => value.Value.ToString("0.######", CultureInfo.InvariantCulture),
+        _ => value.Value.ToString("#,0.##", CultureInfo.InvariantCulture)
+    };
+}

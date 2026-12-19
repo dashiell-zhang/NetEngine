@@ -1,11 +1,36 @@
 @inherits LayoutComponentBase
 @using Application.Model.User.User
 @using System.Reflection
+@using System.Text.Json
 @using Microsoft.IdentityModel.JsonWebTokens;
 @inject AntDesign.ReuseTabsService ReuseTabsService
 
+@if (user == null)
+{
+    <div style="min-height:100vh; display:grid; place-items:center; text-align:center">
+        @if (loadFailed)
+        {
+            <div role="alert">
+                <p>用户信息或功能权限加载失败，请稍后重试</p>
+                <Button Type="@ButtonType.Primary" Icon="reload" OnClick="AuthenticationAsync">重试</Button>
+                <Button Type="@ButtonType.Link" OnClick="Logout">退出登录</Button>
+            </div>
+        }
+        else
+        {
+            <Spin Tip="正在加载用户信息和权限" />
+        }
+    </div>
+    return;
+}
+
 <Layout Style="min-height: 100vh;">
 
+    <button type="button" class="trace-mobile-menu" aria-label="打开导航菜单" @onclick="() => traceMenuOpen = true"><Icon Type="menu" /></button>
+    @if (traceMenuOpen)
+    {
+        <button type="button" class="trace-menu-mask" aria-label="关闭导航菜单" @onclick="() => traceMenuOpen = false"></button>
+    }
     <Sider Class="main-layout-sider" Collapsible Collapsed=@collapsed CollapsedChanged=@onCollapse Style="height: 100vh;position: fixed;left: 0;z-index:3;overflow:hidden;">
         <div class="main-layout-sider__inner">
             <div class="logo main-layout-sider__logo" style="height: 32px;margin: 16px;display:flex">
@@ -150,6 +175,38 @@
                             </SubMenu>
                         }
 
+                        @if (functionList.Contains("observability") && (functionList.Contains("traces") || functionList.Contains("observability-logs") || functionList.Contains("observability-metrics")))
+                        {
+                            <SubMenu TitleTemplate=subObservability>
+                                @if (functionList.Contains("observability-metrics"))
+                                {
+                                    <MenuItem>
+                                        <a class="main-layout-sider__menu-link" href="observability/metrics" @onclick="CloseExplorerMenu">
+                                            <Icon Class="main-layout-sider__menu-link-icon" Type="line-chart" Theme="IconThemeType.Outline" />
+                                            <span>性能监控</span>
+                                        </a>
+                                    </MenuItem>
+                                }
+                                @if (functionList.Contains("traces"))
+                                {
+                                    <MenuItem>
+                                        <a class="main-layout-sider__menu-link" href="observability/traces" @onclick="CloseExplorerMenu">
+                                            <Icon Class="main-layout-sider__menu-link-icon" Type="branches" Theme="IconThemeType.Outline" />
+                                            <span>链路追踪</span>
+                                        </a>
+                                    </MenuItem>
+                                }
+                                @if (functionList.Contains("observability-logs"))
+                                {
+                                    <MenuItem>
+                                        <a class="main-layout-sider__menu-link" href="observability/logs" @onclick="CloseExplorerMenu">
+                                            <Icon Class="main-layout-sider__menu-link-icon" Type="file-text" Theme="IconThemeType.Outline" />
+                                            <span>日志查询</span>
+                                        </a>
+                                    </MenuItem>
+                                }
+                            </SubMenu>
+                        }
                     </Menu>
                 </div>
             </div>
@@ -628,6 +685,55 @@
         min-width: 1560px;
     }
 
+    .MainTab:has(.ant-tabs-tabpane-active .observability-explorer) {
+        min-width: 0;
+    }
+
+    .MainTab .site-layout-background:has(> .observability-explorer) {
+        padding: 0;
+    }
+
+    .trace-mobile-menu, .trace-menu-mask {
+        display: none;
+    }
+
+    @@media (max-width: 760px) {
+        .ant-layout:has(.ant-tabs-tabpane-active .observability-explorer):not(:has(> .trace-menu-mask)) > .main-layout-sider {
+            display: none;
+        }
+
+        .ant-layout:has(.ant-tabs-tabpane-active .observability-explorer) > .trace-mobile-menu {
+            display: block;
+            position: fixed;
+            left: 4px;
+            top: 4px;
+            z-index: 3;
+            width: 40px;
+            height: 40px;
+            background: white;
+            border: none;
+        }
+
+        .ant-layout:has(.ant-tabs-tabpane-active .observability-explorer) > .trace-menu-mask {
+            display: block;
+            position: fixed;
+            inset: 0;
+            z-index: 3;
+            background: #18263d66;
+            border: none;
+        }
+
+        .site-layout:has(.ant-tabs-tabpane-active .observability-explorer) {
+            margin-left: 0 !important;
+        }
+
+        .main-layout-content:has(.ant-tabs-tabpane-active .observability-explorer) {
+            --main-tab-left: 44px !important;
+            --main-tab-right: 136px !important;
+            padding: 4px;
+        }
+    }
+
     .MainTab > .ant-tabs-nav {
         left: var(--main-tab-left);
         right: var(--main-tab-right);
@@ -832,6 +938,12 @@
         <span>系统设置</span>
     </span>;
 
+    RenderFragment subObservability =
+    @<span class="main-layout-sider__section-title">
+        <Icon Class="main-layout-sider__section-icon" Type="monitor" Theme="IconThemeType.Outline" />
+        <span>可观测性</span>
+    </span>;
+
     RenderFragment subOperations =
     @<span class="main-layout-sider__section-title">
         <Icon Class="main-layout-sider__section-icon" Type="tool" Theme="IconThemeType.Outline" />
@@ -853,6 +965,12 @@
     </div>;
 
     bool collapsed;
+    bool traceMenuOpen;
+
+
+    /// <summary>选择观测页面后收起移动端导航</summary>
+    private void CloseExplorerMenu() => traceMenuOpen = false;
+
 
     void onCollapse(bool collapsed)
     {
@@ -876,7 +994,8 @@
         await AuthenticationAsync();
     }
 
-    UserDto user = new();
+    UserDto? user;
+    bool loadFailed;
 
     List<string> functionList = new();
 
@@ -893,52 +1012,45 @@
     static readonly FieldInfo? reuseTabUrlField = typeof(AntDesign.ReuseTabsPageItem).GetField("<Url>k__BackingField", reuseTabBindingFlags);
 
 
+    /// <summary>用户和权限均加载成功后再显示页面，临时故障保留登录状态并允许重试</summary>
     private async Task AuthenticationAsync()
     {
-        var authorization = LocalStorage.GetItemAsString("Authorization");
 
+        loadFailed = false;
+        var authorization = LocalStorage.GetItemAsString("Authorization");
         if (string.IsNullOrEmpty(authorization))
         {
             NavigationManager.NavigateTo("login");
+            return;
         }
-        else
+
+        var token = new JsonWebToken(authorization);
+        if (!token.TryGetPayloadValue<long>("exp", out var expires) || expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
         {
-            JsonWebToken jsonWebToken = new(authorization);
-
-            var expTimeL = Convert.ToInt64(jsonWebToken.GetClaim("exp").Value);
-
-            var expTime = DateTimeOffset.FromUnixTimeSeconds(expTimeL);
-
-            if (expTime < DateTimeOffset.UtcNow)
-            {
-                NavigationManager.NavigateTo("login");
-            }
-            else
-            {
-                try
-                {
-                    var userRet = await userContextService.GetUser();
-
-                    if (userRet != null)
-                    {
-                        user = userRet;
-
-                        functionList = await userContextService.GetFunctionList();
-                    }
-                    else
-                    {
-                        throw new Exception("获取用户信息失败");
-                    }
-                }
-                catch
-                {
-                    LocalStorage.RemoveItem("Authorization");
-                    NavigationManager.NavigateTo("login");
-                }
-
-                StateHasChanged();
-            }
+            Logout();
+            return;
         }
+
+        try
+        {
+            var current = await userContextService.GetUser();
+            if (current == null)
+            {
+                Logout();
+                return;
+            }
+
+            functionList = await userContextService.GetFunctionList();
+            user = current;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or OperationCanceledException)
+        {
+            // 401 已由请求拦截器清除令牌并跳转登录页
+            if (exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized }) return;
+            userContextService.RefreshUser();
+            loadFailed = true;
+        }
+
     }
 
 

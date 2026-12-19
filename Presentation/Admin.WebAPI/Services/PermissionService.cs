@@ -1,4 +1,6 @@
+using Admin.WebAPI.Controllers;
 using Application.Interface;
+using Application.Interface.Observability;
 using Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc.Controllers;
@@ -51,9 +53,14 @@ public class PermissionService(IAuthorizeService authorizeService) : IPermission
 
                 var route = actionDescriptor.AttributeRouteInfo?.Template!;
 
-                var checkResult = await authorizeService.CheckFunctionAuthorizeAsync(actorUserId, moduleName, route);
+                var controller = actionDescriptor.ControllerTypeInfo.AsType();
+                (string? requiredSign, Type? queryService) = controller == typeof(TraceController) ? (TraceController.FunctionSign, typeof(ITraceQueryService))
+                    : controller == typeof(ObservabilityLogController) ? (ObservabilityLogController.FunctionSign, typeof(ILogQueryService))
+                    : controller == typeof(MetricController) ? (MetricController.FunctionSign, typeof(IMetricQueryService)) : (null, null);
+                if (queryService != null && !httpContext.RequestServices.GetRequiredService<IServiceProviderIsService>().IsService(queryService))
+                    return false;
 
-                return checkResult;
+                return await authorizeService.CheckFunctionAuthorizeAsync(actorUserId, moduleName, route, requiredSign);
             }
         }
 

@@ -12,12 +12,13 @@ using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Reflection;
 
 namespace Observability;
 
 /// <summary>
-/// 根据当前宿主的配置分别建立链路、指标和日志管道
+/// 根据当前宿主的配置建立链路、指标和日志管道，默认按增量导出单调计数器与直方图
 /// </summary>
 public static class ObservabilityServiceCollectionExtensions
 {
@@ -45,20 +46,30 @@ public static class ObservabilityServiceCollectionExtensions
         options.ServiceNamespace = string.IsNullOrWhiteSpace(serviceNamespace) ? null : serviceNamespace;
         options.ServiceVersion = section["ServiceVersion"];
         section.GetSection("Otlp").Bind(options.Otlp);
-        Validate(options);
+        Validate(options, environment.EnvironmentName);
         var version = string.IsNullOrWhiteSpace(options.ServiceVersion)
             ? Assembly.GetEntryAssembly()?.GetName().Version?.ToString()
             : options.ServiceVersion;
         var instance = Guid.NewGuid().ToString("N");
+        var machineName = Environment.MachineName;
         var builder = services.AddOpenTelemetry().ConfigureResource(resource => resource
             .AddService(options.ServiceName, options.ServiceNamespace, version, serviceInstanceId: instance)
-            .AddAttributes([new("deployment.environment.name", environment.EnvironmentName)]));
+            .AddAttributes([new("deployment.environment.name", environment.EnvironmentName), new("host.name", machineName)]));
 
         if (options.Tracing.Enabled)
-            builder.WithTracing(tracing => ConfigureTracing(tracing, options.Tracing, options.Otlp));
+            builder.WithTracing(tracing => ConfigureTracing(tracing, options.Tracing, options.Otlp, environment.IsDevelopment()));
 
         if (options.Metrics.Enabled)
+        {
+            if (options.Metrics.HttpClient)
+                ConfigureExporterMeters(services, configuration);
+
+            // 新出现的状态码等标签组合也应计入首个上报周期
+            if (string.IsNullOrWhiteSpace(configuration["OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"]))
+                services.Configure<MetricReaderOptions>(reader => reader.TemporalityPreference = MetricReaderTemporalityPreference.Delta);
+
             builder.WithMetrics(metrics => ConfigureMetrics(metrics, options.Metrics, options.Otlp));
+        }
 
         if (options.Logs.Enabled)
             services.AddLogging(logging => ConfigureLogs(logging, options.Logs, options.Otlp));
@@ -84,7 +95,7 @@ public static class ObservabilityServiceCollectionExtensions
     /// <summary>
     /// 只订阅启用的活动源，按父节点策略保留上游的采样决定
     /// </summary>
-    private static void ConfigureTracing(TracerProviderBuilder builder, TracingOptions options, OtlpOptions otlp)
+    private static void ConfigureTracing(TracerProviderBuilder builder, TracingOptions options, OtlpOptions otlp, bool development)
     {
 
         var ratio = new TraceIdRatioBasedSampler(options.Sampling.Ratio);
@@ -104,7 +115,7 @@ public static class ObservabilityServiceCollectionExtensions
         if (options.EventBus.Enabled)
             builder.AddSource("NetEngine.EventBus");
 
-        builder.AddProcessor(new TraceContentProcessor(options.PostgreSql));
+        builder.AddProcessor(new TraceContentProcessor(options.PostgreSql, development));
         builder.AddOtlpExporter(exporter =>
         {
             ConfigureExporter(exporter, otlp, "traces");
@@ -116,7 +127,31 @@ public static class ObservabilityServiceCollectionExtensions
 
 
     /// <summary>
-    /// 订阅框架已有的 Meter，不在连接池或网络指标中导出连接配置及动态主机地址
+    /// 隔离 HTTP 和 gRPC 导出客户端的指标，自定义证书仍交给 SDK 加载
+    /// </summary>
+    private static void ConfigureExporterMeters(IServiceCollection services, IConfiguration configuration)
+    {
+
+        if (!string.IsNullOrWhiteSpace(configuration["OTEL_EXPORTER_OTLP_CERTIFICATE"]) ||
+            !string.IsNullOrWhiteSpace(configuration["OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE"]) ||
+            !string.IsNullOrWhiteSpace(configuration["OTEL_EXPORTER_OTLP_CLIENT_KEY"]))
+            return;
+
+        services.AddSingleton<OtlpHttpMeterFactory>();
+        services.AddOptions<OtlpExporterOptions>().Configure<OtlpHttpMeterFactory>((exporter, factory) =>
+        {
+            exporter.HttpClientFactory = () => new HttpClient(new HttpClientHandler { MeterFactory = factory, AllowAutoRedirect = false })
+            {
+                Timeout = TimeSpan.FromMilliseconds(exporter.TimeoutMilliseconds),
+                MaxResponseContentBufferSize = exporter.MaxResponseSizeBytes
+            };
+        });
+
+    }
+
+
+    /// <summary>
+    /// 订阅框架已有的 Meter，排除导出请求以及连接配置和动态主机地址
     /// </summary>
     private static void ConfigureMetrics(MeterProviderBuilder builder, MetricsOptions options, OtlpOptions otlp)
     {
@@ -139,9 +174,15 @@ public static class ObservabilityServiceCollectionExtensions
         if (options.QueueTask || options.ScheduleTask)
             builder.AddMeter("NetEngine.Tasks");
 
-        builder.AddView(instrument => instrument.Meter.Name is "Npgsql" or "System.Net.Http"
-            ? new MetricStreamConfiguration { ExcludedTagKeys = ["db.client.connection.pool.name", "pool.name", "server.address", "network.peer.address"] }
-            : null);
+        builder.AddView(instrument =>
+        {
+            if (instrument.Meter.Scope is OtlpHttpMeterFactory)
+                return MetricStreamConfiguration.Drop;
+
+            return instrument.Meter.Name is "Npgsql" or "System.Net.Http"
+                ? new MetricStreamConfiguration { ExcludedTagKeys = ["db.client.connection.pool.name", "pool.name", "server.address", "network.peer.address"] }
+                : null;
+        });
         builder.AddOtlpExporter((exporter, reader) =>
         {
             ConfigureExporter(exporter, otlp, "metrics");
@@ -189,7 +230,7 @@ public static class ObservabilityServiceCollectionExtensions
 
 
     /// <summary>
-    /// 使用同一基础地址，HTTP 模式为每个信号拼接对应的标准路径
+    /// 按信号设置导出地址，编码请求头原值以便 SDK 解码后保持不变
     /// </summary>
     private static void ConfigureExporter(OtlpExporterOptions exporter, OtlpOptions options, string signal)
     {
@@ -198,19 +239,23 @@ public static class ObservabilityServiceCollectionExtensions
         exporter.Endpoint = new Uri(options.Protocol == OtlpExportProtocol.HttpProtobuf
             ? $"{options.Endpoint.TrimEnd('/')}/v1/{signal}" : options.Endpoint);
         exporter.TimeoutMilliseconds = options.TimeoutMilliseconds;
-        exporter.Headers = string.Join(',', options.Headers.Select(header => $"{header.Key}={header.Value}"));
+        exporter.Headers = string.Join(',', options.Headers.Select(header => $"{header.Key}={Uri.EscapeDataString(header.Value)}"));
 
     }
 
 
     /// <summary>
-    /// 校验已启用信号的配置，不尝试连接远端，也不在错误中引用头部的值
+    /// 校验采集资源名称和已启用信号的配置，不在错误中引用头部的值
     /// </summary>
-    private static void Validate(OpenTelemetryOptions options)
+    private static void Validate(OpenTelemetryOptions options, string environmentName)
     {
 
         if (string.IsNullOrWhiteSpace(options.ServiceName))
             throw new InvalidOperationException("启用观测信号时必须配置 OpenTelemetry:ServiceName");
+        if (options.ServiceName.Trim().Length > 256)
+            throw new InvalidOperationException("OpenTelemetry:ServiceName 去除首尾空白后不能超过 256 个 UTF-16 代码单元");
+        if (environmentName.Trim().Length > 256)
+            throw new InvalidOperationException("宿主环境名 EnvironmentName 去除首尾空白后不能超过 256 个 UTF-16 代码单元");
 
         var otlp = options.Otlp;
         if (string.IsNullOrWhiteSpace(otlp.Endpoint))
@@ -257,6 +302,32 @@ public static class ObservabilityServiceCollectionExtensions
         if (batch.MaxExportBatchSize <= 0 || batch.MaxExportBatchSize > batch.MaxQueueSize
             || batch.ScheduledDelayMilliseconds <= 0 || batch.ExportTimeoutMilliseconds <= 0)
             throw new InvalidOperationException($"OpenTelemetry:{signal}:Batch 的容量和时间必须为正数，批次不能超过队列容量");
+
+    }
+
+
+    /// <summary>三个导出客户端共用独立的 HTTP 指标作用域，随宿主释放</summary>
+    private sealed class OtlpHttpMeterFactory : IMeterFactory
+    {
+
+        private readonly Meter meter;
+
+
+        /// <summary>以工厂实例标识导出流量，不依赖上报地址和协议</summary>
+        public OtlpHttpMeterFactory()
+        {
+
+            meter = new Meter(new MeterOptions("System.Net.Http") { Scope = this });
+
+        }
+
+
+        /// <summary>复用导出客户端专用的 HTTP 计量器</summary>
+        public Meter Create(MeterOptions options) => meter;
+
+
+        /// <summary>停止导出客户端指标发布</summary>
+        public void Dispose() => meter.Dispose();
 
     }
 

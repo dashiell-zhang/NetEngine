@@ -1,10 +1,10 @@
 # SigNoz Community 本地部署
 
-**解决什么问题**　应用已能发送 OpenTelemetry 数据，本地还需要接收、存储和查询这些数据的服务。用仓库的 [Docker Compose 配置](../Deployment/Observability/compose.yaml) 可以在本机启动 Collector、ClickHouse 和 SigNoz Community。
+**什么时候考虑 SigNoz**　NetEngine 默认使用[轻量 OTLP 接收端](ObservabilityServer.md)。如果线上采集量增长，写入和长时间范围查询持续争用数据库资源，或团队需要自定义仪表盘、告警和更灵活的检索，可以评估 SigNoz。应用继续使用 OpenTelemetry，无需改写业务埋点。
 
-**场景示例**　在本机联调一个会写日志的接口时，[启用链路和日志](Observability.md#从本机开始)，把 WebAPI 的 OTLP gRPC 地址指向 `http://127.0.0.1:14317`。调用一次接口后，打开[本机面板](http://127.0.0.1:18080/)，在 Traces 找到这次请求，再用它的 `TraceId` 在 Logs 中查找相关日志。
+仓库的 [Docker Compose 配置](../Deployment/Observability/compose.yaml) 用于**本机联调与选型验证**，包含 Collector、ClickHouse 和 SigNoz Community。生产部署前应按峰值写入量、标签数量、查询并发和保留期验证容量，另行规划高可用、备份与访问控制。本机配置不代表生产吞吐能力。
 
-面板和两个接收端口只绑定本机 IPv4 回环地址，接收端未配置 TLS 或身份认证。请勿直接将这些端口开放到公网。已有 OTLP 接收端时，可直接[配置宿主](Observability.md#从本机开始)。
+面板和两个接收端口只绑定本机 IPv4 回环地址，Collector 未配置 TLS 或身份认证。请勿直接将这些端口开放到公网。已有 SigNoz 部署时可直接[接入宿主](#接入宿主)。
 
 ## 启动
 
@@ -40,9 +40,22 @@ docker compose ps -a
 | OTLP gRPC | `http://127.0.0.1:14317` | `SIGNOZ_GRPC_PORT` |
 | OTLP HTTP/Protobuf | `http://127.0.0.1:14318` | `SIGNOZ_HTTP_PORT` |
 
-直接在本机运行 WebAPI 或 TaskService 时，按 [OpenTelemetry 本机接入示例](Observability.md#从本机开始) 填写服务名和地址。示例使用 gRPC，首次接入无需追踪附表。若选 HTTP/Protobuf，将 `Otlp:Protocol` 设为 `HttpProtobuf`，`Otlp:Endpoint` 设为 `http://127.0.0.1:14318`，框架会追加各信号的路径。
+从 NetEngine 接收端切换时，保留原有服务名、采样策略和日志级别。先用一个测试宿主验证，再同步切换同一条链路涉及的其他宿主。每个宿主只向一个目标导出，混用目标会把同一条链路的节点分散到两个平台。
+
+**先移除原接收端的 `X-Api-Key`**。检查环境变量、应用配置和部署密钥，避免把旧密钥发往新平台。下面的 PowerShell 示例适用于直接在本机运行的宿主，保留默认 `HttpProtobuf`，使用本机 Compose 的 HTTP 端口：
+
+```powershell
+Remove-Item -LiteralPath 'Env:OpenTelemetry__Otlp__Headers__X-Api-Key' -ErrorAction SilentlyContinue
+$env:OpenTelemetry__Enabled = 'true'
+$env:OpenTelemetry__Otlp__Protocol = 'HttpProtobuf'
+$env:OpenTelemetry__Otlp__Endpoint = 'http://127.0.0.1:14318'
+```
+
+若使用 gRPC，将最后两项分别改为 `Grpc` 和 `http://127.0.0.1:14317`。地址只填基础地址，不附加信号路径。接入线上 Collector 时使用实际 HTTPS 地址和该平台要求的凭据，不使用上表的本机地址。修改后重启采集宿主并[确认数据](#确认数据)。
 
 若应用容器与 Collector 在同一个 Compose 默认网络内，使用 `http://collector:4317`（gRPC）或 `http://collector:4318`（HTTP/Protobuf）。容器内的 `127.0.0.1` 指向容器自身。需要跨进程查看任务和广播时，继续[开启上下文传播](Observability.md#接通队列与广播)。
+
+**历史数据与回退**　切换后在 SigNoz 查看新数据，`Admin.App` 的三个观测页面仍只读取 PostgreSQL 中的记录。切换不迁移历史数据，也不改变原库的保留策略。需要回退时，确认原接收端健康，移除 SigNoz 专用凭据，恢复原地址、`HttpProtobuf` 和对应的 `X-Api-Key`，重启各采集宿主并用新请求验证。
 
 ## 确认数据
 

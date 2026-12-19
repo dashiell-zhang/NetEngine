@@ -11,13 +11,13 @@ public interface IBaseService
     /// <summary>
     /// 获取省市级联地址数据
     /// </summary>
-    Task<List<RegionDto>> GetRegionAsync(int provinceId, int cityId);
+    Task<List<RegionDto>> GetRegionAsync(int provinceId, int cityId, CancellationToken cancellationToken = default);
 
 
     /// <summary>
     /// 获取全部省市级联地址数据
     /// </summary>
-    Task<List<RegionDto>> GetRegionAllAsync();
+    Task<List<RegionDto>> GetRegionAllAsync(CancellationToken cancellationToken = default);
 
 
     /// <summary>

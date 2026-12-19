@@ -17,6 +17,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
 using NetEngine.Generated;
 using Npgsql;
+using Observability.Database;
 using Repository;
 using Repository.Core.Partitioning;
 using StackExchange.Redis;
@@ -67,6 +68,15 @@ public class Program
         builder.Services.AddPartitionMaintenance<DatabaseContext>(builder.Configuration["DatabaseIdentity:Business"] ?? "NetEngine.Business");
 
         builder.Services.AddLlmClientFactory();
+
+        var observabilityRead = builder.Configuration.GetConnectionString("observabilityReadConnection");
+        if (!string.IsNullOrWhiteSpace(observabilityRead))
+        {
+            builder.Services.AddObservabilityQuery(observabilityRead);
+            builder.Services.AddScoped<Application.Interface.Observability.ITraceQueryService, Application.Service.Observability.TraceQueryService>();
+            builder.Services.AddScoped<Application.Interface.Observability.ILogQueryService, Application.Service.Observability.LogQueryService>();
+            builder.Services.AddScoped<Application.Interface.Observability.IMetricQueryService, Application.Service.Observability.MetricQueryService>();
+        }
 
         //注册Id生成器
         builder.Services.AddRedisLock("NetEngine.Log", options =>

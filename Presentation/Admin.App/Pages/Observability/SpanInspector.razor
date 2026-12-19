@@ -1,0 +1,250 @@
+@using Application.Model.Observability
+@using LogPage = Admin.App.Pages.Observability.Logs
+@using System.Text.Json
+@using static Admin.App.Pages.Observability.Traces
+@implements IDisposable
+@inject ObservationRequest Requests
+
+<aside aria-label="节点详情">
+    <div class="identity">
+        <div class="service"><i style="background:@ServiceColor"></i>@(Span.Service ?? "未标记服务")<span class="@(Span.StatusCode == 2 ? "error" : null)">@(Span.StatusCode switch { 0 => "未设置", 1 => "正常", 2 => "错误", _ => "未知状态" })</span></div>
+        <h3>@(info?.Name ?? Span.Name)</h3>
+        <div class="times"><b>@Duration(Span.Duration / 1000000d)</b><span>+@Duration(OffsetMs)</span><time title="@Span.StartTime.ToLocalTime().ToString("O")">@Span.StartTime.ToLocalTime().ToString("HH:mm:ss.ffffff")</time></div>
+    </div>
+    <nav aria-label="节点信息">
+        <button class="@(tab == 0 ? "current" : null)" @onclick="() => tab = 0">概览</button>
+        <button class="@(tab == 1 ? "current" : null)" @onclick="() => tab = 1">事件 <small>@events.Count</small></button>
+        @if (CanReadLogs)
+        {
+            <button class="@(tab == 2 ? "current" : null)" @onclick="() => tab = 2">关联日志 <small>@Logs.Count</small></button>
+        }
+        <button class="@(tab == 3 ? "current" : null)" @onclick="() => tab = 3">资源</button>
+    </nav>
+    <div class="pane" @key="(Span.SpanId, tab)">
+        @if (tab == 2)
+        {
+            @if (Logs.Count == 0) { <p>暂无关联日志</p> }
+            @foreach (var log in Logs)
+            {
+                var level = LogPage.Group(log.SeverityNumber);
+                var severity = string.IsNullOrWhiteSpace(log.SeverityText) ? LogPage.Levels[level] : log.SeverityText;
+                <article class="@(log.SpanId == Span.SpanId ? "related" : null)">
+                    <div><strong class="@(level >= 5 ? "error" : null)">@severity</strong> @log.Timestamp.ToLocalTime().ToString("HH:mm:ss.fff") · @log.Service</div>
+                    <pre>@(log.Body ?? "无正文")</pre>
+                    <div class="log-actions">
+                        @if (log.SpanId != null)
+                        {
+                            <button class="locate" title="定位节点 @log.SpanId" @onclick="() => LocateAsync(log.SpanId)"><Icon Type="aim" />定位节点</button>
+                        }
+                        <button class="locate" title="打开日志详情" aria-haspopup="dialog" @ref="logButtons[log.Id]" @onclick="() => OnOpenLog.InvokeAsync((log.Id, logButtons[log.Id]))"><Icon Type="file-search" />日志详情</button>
+                    </div>
+                </article>
+            }
+        }
+        else if (failed)
+        {
+            <p role="alert">节点详情加载失败</p><button @onclick="LoadAsync">重试</button>
+        }
+        else if (info == null)
+        {
+            <p><Icon Type="loading" /> 正在加载节点</p>
+        }
+        else if (tab == 0)
+        {
+            var errorType = attributes.FirstOrDefault(pair => pair.Key == "error.type" && !string.IsNullOrWhiteSpace(pair.Value)).Value
+                ?? events.SelectMany(item => item.Attributes).FirstOrDefault(pair => pair.Key == "exception.type" && !string.IsNullOrWhiteSpace(pair.Value)).Value;
+            var hasMessage = !string.IsNullOrWhiteSpace(info.StatusMessage);
+            @if (hasMessage || (Span.StatusCode == 2 && errorType != null))
+            {
+                <div class="failure">@errorType @info.StatusMessage</div>
+            }
+            @Group("输入摘要", "netengine.input.")
+            @Group("输出摘要", "netengine.output.")
+            <h4>节点信息</h4>
+            <dl>
+                <dt>Span ID</dt><dd>@Span.SpanId</dd>
+                <dt>父节点</dt><dd>@(Span.ParentSpanId ?? "根节点")</dd>
+                <dt>类型</dt><dd>@(Span.Kind switch { 1 => "Internal", 2 => "Server", 3 => "Client", 4 => "Producer", 5 => "Consumer", _ => "未指定" })</dd>
+                @if (info.Environment != null) { <dt>环境</dt><dd>@info.Environment</dd> }
+                @if (!string.IsNullOrWhiteSpace(info.MachineName)) { <dt>机器名称</dt><dd>@info.MachineName</dd> }
+            </dl>
+            @Group("其他属性", "")
+            @if (rawAttributes) { <pre>@info.Attributes</pre> }
+        }
+        else if (tab == 1)
+        {
+            @if (rawEvents) { <pre>@info.Events</pre> }
+            else if (events.Count == 0) { <p class="no-events"><Icon Type="history" />暂无节点事件</p> }
+            @foreach (var item in events)
+            {
+                var isException = item.Name == "exception";
+                <article class="span-event @(isException ? "exception" : null)">
+                    <header>
+                        <strong>
+                            <Icon Type="@(isException ? "exclamation-circle" : "thunderbolt")" />
+                            @if (isException) { <span>异常</span> }
+                            <code>@item.Name</code>
+                        </strong>
+                        @if (item.Time != null) { <time><Icon Type="clock-circle" />@item.Time</time> }
+                    </header>
+                    @if (item.Attributes.Count > 0)
+                    {
+                        <dl>
+                            @foreach (var pair in item.Attributes)
+                            {
+                                <dt>@pair.Key</dt>
+                                <dd class="@(pair.Key == "exception.message" ? "event-message" : null)">@pair.Value</dd>
+                            }
+                        </dl>
+                    }
+                </article>
+            }
+        }
+        else
+        {
+            @if (info.Instance != null) { <h4>服务实例</h4><pre>@info.Instance</pre> }
+            <h4>资源</h4><pre>@ObservationJson.Format(info.Resource)</pre>
+            <h4>采集范围</h4><pre>@ObservationJson.Format(info.Scope)</pre>
+            @if (info.Links != "[]") { <h4>链接</h4><pre>@ObservationJson.Format(info.Links)</pre> }
+        }
+    </div>
+</aside>
+
+@code {
+    /// <summary>链路标识</summary>
+    [Parameter, EditorRequired] public required string TraceId { get; set; }
+
+
+    /// <summary>选中节点</summary>
+    [Parameter, EditorRequired] public required TraceSpan Span { get; set; }
+
+
+    /// <summary>节点起始偏移</summary>
+    [Parameter] public double OffsetMs { get; set; }
+
+
+    /// <summary>链路日志摘要</summary>
+    [Parameter, EditorRequired] public required List<TraceLog> Logs { get; set; }
+
+
+    /// <summary>当前用户是否具有日志读取权限</summary>
+    [Parameter] public bool CanReadLogs { get; set; }
+
+
+    /// <summary>所属服务的图例颜色</summary>
+    [Parameter, EditorRequired] public required string ServiceColor { get; set; }
+
+
+    /// <summary>日志跳转到节点</summary>
+    [Parameter] public EventCallback<string> OnLocate { get; set; }
+
+
+    /// <summary>打开日志并保留关闭后应聚焦的按钮</summary>
+    [Parameter] public EventCallback<(long Id, ElementReference Button)> OnOpenLog { get; set; }
+
+    private readonly Dictionary<long, ElementReference> logButtons = [];
+    private int tab;
+    private bool failed;
+    private string? current;
+    private TraceSpanDetail? info;
+    private CancellationTokenSource? pending;
+    private List<KeyValuePair<string, string>> attributes = [];
+    private List<SpanEvent> events = [];
+    private bool rawAttributes, rawEvents;
+
+
+    /// <summary>重复定位当前节点时也显示概览</summary>
+    private Task LocateAsync(string spanId)
+    {
+
+        if (spanId == Span.SpanId) tab = 0;
+        return OnLocate.InvokeAsync(spanId);
+
+    }
+
+
+    /// <summary>事件时间和键值对</summary>
+    private sealed record SpanEvent(string Name, string? Time, List<KeyValuePair<string, string>> Attributes);
+
+
+    /// <summary>仅在选中节点改变时读取详情</summary>
+    protected override Task OnParametersSetAsync() => current == Span.SpanId ? Task.CompletedTask : LoadAsync();
+
+
+    /// <summary>读取节点，区分未记录字段和实际的零值</summary>
+    private async Task LoadAsync()
+    {
+
+        pending?.Cancel();
+        using var operation = new CancellationTokenSource();
+        pending = operation;
+        current = Span.SpanId;
+        tab = 0;
+        failed = false;
+        info = null;
+        events = [];
+        try
+        {
+            var result = await Http.GetFromJsonAsync<TraceSpanDetail>($"Trace/GetSpan?traceId={TraceId}&spanId={current}", JsonHelper.DeserializeOpts, operation.Token);
+            operation.Token.ThrowIfCancellationRequested();
+            info = result ?? throw new JsonException();
+            var values = ObservationJson.ReadArray(info.Attributes);
+            rawAttributes = values == null;
+            attributes = values is { } data ? Pairs(data) : [];
+            var recorded = ObservationJson.ReadArray(info.Events);
+            rawEvents = recorded == null;
+            if (recorded == null) return;
+            foreach (var item in recorded.Value.EnumerateArray())
+            {
+                var name = item.TryGetProperty("name", out var label) ? label.ToString() : "未命名事件";
+                var time = item.TryGetProperty("timeUnixNano", out var value) && ulong.TryParse(value.ToString(), out var nano)
+                    ? DateTimeOffset.UnixEpoch.AddTicks((long)(nano / 100)).ToLocalTime().ToString("HH:mm:ss.ffffff") : null;
+                events.Add(new(name, time, item.TryGetProperty("attributes", out var fields) ? Pairs(fields) : []));
+            }
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or OperationCanceledException)
+        {
+            if (!operation.IsCancellationRequested && !Requests.HandleDenied(exception, ObservationRequest.Traces)) failed = true;
+        }
+        finally
+        {
+            if (pending == operation) pending = null;
+        }
+
+    }
+
+
+    /// <summary>保留原有类型的布尔值、整数和复合属性</summary>
+    private static List<KeyValuePair<string, string>> Pairs(JsonElement data)
+    {
+
+        var pairs = new List<KeyValuePair<string, string>>();
+        foreach (var item in data.EnumerateArray())
+        {
+            if (!item.TryGetProperty("key", out var key) || !item.TryGetProperty("value", out var typed)) continue;
+            foreach (var field in typed.EnumerateObject())
+                pairs.Add(new(key.ToString(), field.Value.ValueKind == JsonValueKind.String ? field.Value.ToString() : field.Value.GetRawText()));
+        }
+        return pairs;
+
+    }
+
+
+    /// <summary>按采集摘要前缀分组</summary>
+    private RenderFragment Group(string title, string prefix) => @<text>
+        @{
+            var fields = attributes.Where(pair => prefix.Length > 0 ? pair.Key.StartsWith(prefix, StringComparison.Ordinal)
+                : !pair.Key.StartsWith("netengine.input.", StringComparison.Ordinal) && !pair.Key.StartsWith("netengine.output.", StringComparison.Ordinal)).ToList();
+        }
+        @if (fields.Count > 0)
+        {
+            <h4>@title</h4>
+            <dl>@foreach (var pair in fields) { <dt>@(pair.Key[prefix.Length..])</dt><dd>@pair.Value</dd> }</dl>
+        }
+    </text>;
+
+
+    /// <summary>离开节点时取消未完成查询</summary>
+    public void Dispose() => pending?.Cancel();
+}

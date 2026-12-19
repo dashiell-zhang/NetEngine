@@ -1,0 +1,62 @@
+@typeparam TValue
+
+<div class="picker @(IconType == null ? "compact" : null) @(Active ? "active" : null) @(Searchable ? "searchable" : null)" style="--picker-width: @Width">
+    <label class="picker-label" for="@(controlId + "_list")">@Label</label>
+    @if (IconType != null)
+    {
+        <span class="prefix" aria-hidden="true"><Icon Type="@IconType" /></span>
+    }
+    <Select TItem="TValue" TItemValue="TValue" Id="@controlId" Style="width: 100%" Disabled="Disabled"
+            EnableSearch="Searchable" AllowClear="@(Searchable && Value is string { Length: > 0 })" Value="Value" ValueChanged="ChangeAsync">
+        @foreach (var option in Options)
+        {
+            <SelectOption @key="option.Value" Value="@option.Value" Label="@option.Label">
+                <span class="observation-option" title="@option.Label">@option.Label</span>
+            </SelectOption>
+        }
+    </Select>
+</div>
+
+@code {
+    /// <summary>选择器的可访问名称</summary>
+    [Parameter, EditorRequired] public required string Label { get; set; }
+
+
+    /// <summary>选项值及显示名称</summary>
+    [Parameter, EditorRequired] public required IReadOnlyList<(TValue Value, string Label)> Options { get; set; }
+
+
+    /// <summary>当前选中值</summary>
+    [Parameter] public TValue Value { get; set; } = default!;
+
+
+    /// <summary>用户切换选项时通知页面</summary>
+    [Parameter] public EventCallback<TValue> ValueChanged { get; set; }
+
+
+    /// <summary>前缀图标，分页和排序不显示图标</summary>
+    [Parameter] public string? IconType { get; set; }
+
+
+    /// <summary>选择器的首选宽度</summary>
+    [Parameter] public string Width { get; set; } = "148px";
+
+
+    /// <summary>是否突出显示运行状态</summary>
+    [Parameter] public bool Active { get; set; }
+
+
+    /// <summary>当前条件下禁止切换选项</summary>
+    [Parameter] public bool Disabled { get; set; }
+
+
+    /// <summary>在文本筛选项中搜索并允许清空选中值</summary>
+    [Parameter] public bool Searchable { get; set; }
+
+
+    private readonly string controlId = $"observation-select-{Guid.NewGuid():N}";
+
+
+    /// <summary>忽略选择器回填当前值时的通知，避免放大或跨页联动重复查询</summary>
+    private Task ChangeAsync(TValue value) => EqualityComparer<TValue>.Default.Equals(value, Value) ? Task.CompletedTask : ValueChanged.InvokeAsync(value);
+}

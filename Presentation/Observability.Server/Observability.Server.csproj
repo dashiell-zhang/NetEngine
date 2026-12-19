@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+    <DebugType>embedded</DebugType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>ef8c94a2-e3b6-472a-8836-970b1a1f2794</UserSecretsId>
+    <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
+    <ContainerBuildContext>..\..</ContainerBuildContext>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" Version="1.23.0" />
+    <PackageReference Include="Google.Protobuf" Version="3.37.0" />
+    <PackageReference Include="Google.Api.CommonProtos" Version="2.17.0" />
+    <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Infrastructure\Observability.Database\Observability.Database.csproj" />
+    <ProjectReference Include="..\..\Infrastructure\DistributedLock.InMemory\DistributedLock.InMemory.csproj" />
+    <ProjectReference Include="..\..\Infrastructure\DistributedLock.Redis\DistributedLock.Redis.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Protobuf Include="Protos/opentelemetry/**/*.proto" ProtoRoot="Protos" GrpcServices="None" />
+    <RuntimeHostConfigurationOption Include="System.IO.Compression.UseStrictValidation" Value="true" />
+  </ItemGroup>
+  <Target Name="CleanObjRelease" BeforeTargets="BeforeClean">
+    <Message Text="CleanObjRelease" Importance="high" />
+    <RemoveDir Directories="$(BaseIntermediateOutputPath)\Release\" />
+  </Target>
+</Project>

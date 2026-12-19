@@ -21,37 +21,42 @@ public class BaseService(ReadDatabaseContext readDb, IDistributedCache distribut
     /// </summary>
     /// <param name="provinceId">省份ID</param>
     /// <param name="cityId">城市ID</param>
+    /// <param name="cancellationToken">查询取消令牌</param>
     /// <returns></returns>
     /// <remarks>不传递任何参数返回省份数据，传入省份ID返回城市数据，传入城市ID返回区域数据</remarks>
-    public async Task<List<RegionDto>> GetRegionAsync(int provinceId, int cityId)
+    public async Task<List<RegionDto>> GetRegionAsync(int provinceId, int cityId, CancellationToken cancellationToken = default)
     {
+
         List<RegionDto> list = [];
 
         if (provinceId == 0 && cityId == 0)
         {
-            list = await readDb.RegionProvince.Select(t => new RegionDto { Id = t.Id, Name = t.Province }).ToListAsync();
+            list = await readDb.RegionProvince.Select(t => new RegionDto { Id = t.Id, Name = t.Province }).ToListAsync(cancellationToken);
         }
 
         if (provinceId != 0)
         {
-            list = await readDb.RegionCity.Where(t => t.ProvinceId == provinceId).Select(t => new RegionDto { Id = t.Id, Name = t.City }).ToListAsync();
+            list = await readDb.RegionCity.Where(t => t.ProvinceId == provinceId).Select(t => new RegionDto { Id = t.Id, Name = t.City }).ToListAsync(cancellationToken);
         }
 
         if (cityId != 0)
         {
-            list = await readDb.RegionArea.Where(t => t.CityId == cityId).Select(t => new RegionDto { Id = t.Id, Name = t.Area }).ToListAsync();
+            list = await readDb.RegionArea.Where(t => t.CityId == cityId).Select(t => new RegionDto { Id = t.Id, Name = t.Area }).ToListAsync(cancellationToken);
         }
 
         return list;
+
     }
 
 
     /// <summary>
     /// 获取全部省市级联地址数据
     /// </summary>
+    /// <param name="cancellationToken">查询取消令牌</param>
     /// <returns></returns>
-    public async Task<List<RegionDto>> GetRegionAllAsync()
+    public async Task<List<RegionDto>> GetRegionAllAsync(CancellationToken cancellationToken = default)
     {
+
         var list = await readDb.RegionProvince.Select(t => new RegionDto
         {
             Id = t.Id,
@@ -66,9 +71,10 @@ public class BaseService(ReadDatabaseContext readDb, IDistributedCache distribut
                     Name = a.Area
                 }).ToList()
             }).ToList()
-        }).ToListAsync();
+        }).ToListAsync(cancellationToken);
 
         return list;
+
     }
 
 

@@ -1,6 +1,7 @@
 using WebAPI.Core.Extensions;
 using Application.Model.Authorize;
 using Application.Interface;
+using Application.Interface.Observability;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
@@ -34,13 +35,25 @@ public class AuthorizeController(IAuthorizeService authorizeService, IAuthorizeM
 
 
     /// <summary>
-    /// 获取授权功能列表
+    /// 获取当前宿主可用的授权功能列表
     /// </summary>
     /// <returns></returns>
     [SignVerifyFilter]
     [Authorize]
     [HttpGet]
-    public Task<Dictionary<string, string>> GetFunctionList(string? sign) => authorizeService.GetFunctionListAsync(User.GetUserId(), sign);
+    public async Task<Dictionary<string, string>> GetFunctionList(string? sign, [FromServices] IServiceProviderIsService services)
+    {
+
+        var functions = await authorizeService.GetFunctionListAsync(User.GetUserId(), sign);
+        if (!services.IsService(typeof(ITraceQueryService)))
+            functions.Remove(TraceController.FunctionSign);
+        if (!services.IsService(typeof(ILogQueryService)))
+            functions.Remove(ObservabilityLogController.FunctionSign);
+        if (!services.IsService(typeof(IMetricQueryService)))
+            functions.Remove(MetricController.FunctionSign);
+        return functions;
+
+    }
 
 
 

@@ -79,7 +79,7 @@ public class IdService : IDisposable, IAsyncDisposable
             // 当发生时钟回拨时，抛出异常
             if (timestamp < lastTimestamp)
             {
-                throw new Exception($"时钟回拨。拒绝为 {lastTimestamp - timestamp} 毫秒生成ID");
+                throw new InvalidOperationException($"时钟回拨。拒绝为 {lastTimestamp - timestamp} 毫秒生成ID");
             }
 
             // 如果是同一毫秒内，则进行序列号递增

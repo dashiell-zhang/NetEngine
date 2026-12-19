@@ -21,19 +21,21 @@ public class BaseController(IBaseService baseService, IdService idService) : Con
     /// </summary>
     /// <param name="provinceId">省份ID</param>
     /// <param name="cityId">城市ID</param>
+    /// <param name="cancellationToken">请求取消令牌</param>
     /// <returns></returns>
     /// <remarks>不传递任何参数返回省份数据，传入省份ID返回城市数据，传入城市ID返回区域数据</remarks>
     [HttpGet]
-    public Task<List<RegionDto>> GetRegion(int provinceId, int cityId) => baseService.GetRegionAsync(provinceId, cityId);
+    public Task<List<RegionDto>> GetRegion(int provinceId, int cityId, CancellationToken cancellationToken) => baseService.GetRegionAsync(provinceId, cityId, cancellationToken);
 
 
 
     /// <summary>
     /// 获取全部省市级联地址数据
     /// </summary>
+    /// <param name="cancellationToken">请求取消令牌</param>
     /// <returns></returns>
     [HttpGet]
-    public Task<List<RegionDto>> GetRegionAll() => baseService.GetRegionAllAsync();
+    public Task<List<RegionDto>> GetRegionAll(CancellationToken cancellationToken) => baseService.GetRegionAllAsync(cancellationToken);
 
 
 

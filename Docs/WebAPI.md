@@ -160,6 +160,8 @@ Controller 或 Action 使用 `[Authorize]` 后，除了要求用户已经通过�
 
 管理端和客户端 API 分别提供自己的 `PermissionService` 实现。权限校验期间如果生成了新 Token，会通过响应头 `NewToken` 返回，并通过 `Access-Control-Expose-Headers` 允许浏览器读取
 
+开启 [HTTP 请求追踪](Observability.md#用一个-traceid-查看跨进程调用) 后，已采样请求还会返回 `TraceId` 响应头。允许跨域的前端可以读取它，不需要将观测平台的凭据交给浏览器
+
 Swagger 会为需要授权且没有 `[AllowAnonymous]` 的接口添加 Bearer Token 输入支持
 
 ### 用户身份边界
@@ -189,7 +191,7 @@ Application Service 不读取 HTTP 请求上下文。需要后台任务代表用
 
 - Development 环境启用 Swagger 和 Swagger UI，默认入口为 `/swagger`
 - Swagger 按泛型类型和实际类型参数分别命名组件，例如用户分页和角色分页各自对应独立的响应模型
-- 非 Development 环境启用响应压缩和统一异常处理中间件
+- 非 Development 环境启用响应压缩和统一异常处理中间件。未处理的内部故障返回 HTTP 500 和通用 `errMsg`，`BadHttpRequestException` 保留请求错误状态码
 - 保存时直接抛出 EF Core 的 `DbUpdateConcurrencyException` 并进入统一异常处理中间件时，接口返回 HTTP 400 和提示“数据已发生变化，请刷新后重试”
 - MVC 始终注册全局 `ExceptionFilter`，用于处理进入 MVC 过滤器管线后的异常
 - 请求模型中的普通枚举须使用已声明的值。`[Flags]` 枚举还可组合已声明的标志位，若要接受零值，需显式声明零值成员

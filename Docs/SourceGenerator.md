@@ -19,7 +19,7 @@
 - `Infrastructure` 目录下的项目
 - `Deployment` 目录下的项目
 
-排除的是隐式引用。`Logger.Database` 和 `EventBus.Database` 为生成自身模型映射，显式引用 `SourceGenerator.Core` Analyzer；组件仍通过自己的扩展方法接入，不要求业务宿主替它们扫描或绑定业务 Repository
+排除的是隐式引用。`Logger.Database`、`EventBus.Database` 和 `Observability.Database` 为生成自身模型映射，显式引用 `SourceGenerator.Core` Analyzer；组件仍通过自己的扩展方法接入，不要求业务宿主替它们扫描或绑定业务 Repository
 
 Debug 构建会把生成源码输出到：
 

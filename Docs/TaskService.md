@@ -317,6 +317,8 @@ services.AddTaskWorker<DatabaseContext>(taskTypes,
 
 按 `netengine.task.name`（声明名）、`netengine.task.type`（`queue` 或 `schedule`）和 `netengine.task.result`（`success`、`error` 或 `canceled`）聚合。带参定时任务按模板名统计，不按配置实例编号拆分。
 
+`TimeoutException` 以及直接包装它的 `OperationCanceledException`（包括 `TaskCanceledException`）计为 `error`，其他取消异常计为 `canceled`。该分类只影响观测结果，不决定队列是否重试。
+
 ## 停机
 
 宿主开始停止时，队列领取和定时调度同时停止，不等待其他后台服务先完成停机。已开始的任务在宿主停机期限内继续执行、释放作用域并完成队列状态及回调入库，队列在此期间保持续租

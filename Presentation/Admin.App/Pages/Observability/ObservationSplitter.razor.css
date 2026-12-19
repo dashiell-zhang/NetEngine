@@ -1,0 +1,17 @@
+observation-splitter {
+    display: grid;
+    place-items: center;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+    background: linear-gradient(var(--line), var(--line)) center / 1px 100% no-repeat;
+}
+observation-splitter::before { content: ''; width: 3px; height: 32px; border-radius: 2px; background: #a7b7ca; }
+observation-splitter:is(:hover, :focus-visible, :active) { background-color: var(--focus); --line: var(--accent); }
+observation-splitter:is(:hover, :focus-visible, :active)::before { background: var(--accent); }
+observation-splitter[data-drawer-edge] { width: 9px; background-position: left; }
+observation-splitter[data-drawer-edge]::before { height: 44px; }
+
+@media (max-width: 700px) {
+    observation-splitter[data-drawer-edge] { display: none; }
+}

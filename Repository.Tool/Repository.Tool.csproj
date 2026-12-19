@@ -24,6 +24,7 @@
     <ProjectReference Include="..\Repository\Repository.csproj" />
     <ProjectReference Include="..\Infrastructure\Logger.Database\Logger.Database.csproj" />
     <ProjectReference Include="..\Infrastructure\EventBus.Database\EventBus.Database.csproj" />
+    <ProjectReference Include="..\Infrastructure\Observability.Database\Observability.Database.csproj" />
   </ItemGroup>
 
   <ItemGroup>

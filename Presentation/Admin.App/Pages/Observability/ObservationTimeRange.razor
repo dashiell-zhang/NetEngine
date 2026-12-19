@@ -1,0 +1,36 @@
+<div class="time-range">
+    <label>
+        <span>开始时间</span>
+        <DatePicker Value="Start" ValueChanged="@((DateTime? value) => StartChanged.InvokeAsync(ToMinute(value)))" Format="yyyy-MM-dd HH:mm" ShowTime="@("HH:mm")" AllowClear="true" Placeholder="@("开始时间")">
+            <RenderExtraFooter><span class="observation-calendar">开始时间</span></RenderExtraFooter>
+        </DatePicker>
+    </label>
+    <span class="separator" aria-hidden="true"><Icon Type="arrow-right" /></span>
+    <label>
+        <span>结束时间</span>
+        <DatePicker Value="End" ValueChanged="@((DateTime? value) => EndChanged.InvokeAsync(ToMinute(value)))" Format="yyyy-MM-dd HH:mm" ShowTime="@("HH:mm")" AllowClear="true" Placeholder="@("结束时间")">
+            <RenderExtraFooter><span class="observation-calendar">结束时间</span></RenderExtraFooter>
+        </DatePicker>
+    </label>
+</div>
+
+@code {
+    /// <summary>查询区间的本地开始时间</summary>
+    [Parameter] public DateTime? Start { get; set; }
+
+
+    /// <summary>通知页面开始时间已更改或清空</summary>
+    [Parameter] public EventCallback<DateTime?> StartChanged { get; set; }
+
+
+    /// <summary>查询区间的本地结束时间</summary>
+    [Parameter] public DateTime? End { get; set; }
+
+
+    /// <summary>通知页面结束时间已更改或清空</summary>
+    [Parameter] public EventCallback<DateTime?> EndChanged { get; set; }
+
+
+    /// <summary>选择此刻时去掉输入框未显示的秒和小数秒</summary>
+    private static DateTime? ToMinute(DateTime? value) => value?.AddTicks(-(value.Value.Ticks % TimeSpan.TicksPerMinute));
+}

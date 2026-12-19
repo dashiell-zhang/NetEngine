@@ -1,0 +1,596 @@
+@page "/observability/logs"
+@page "/observability/logs/detail/{LogId:long}"
+@page "/observability/logs/trace/{TraceKey}/{DayKey}"
+@page "/observability/logs/span/{TraceKey}/{SpanKey}/{DayKey}"
+@implements IReuseTabsPage
+@using Application.Model.Observability
+@using System.Globalization
+@using System.Text.Json
+@implements IDisposable
+@inject ObservationRequest Requests
+
+<div class="observability-explorer log-explorer" inert="@traceTarget.HasValue" aria-busy="@(busy ? "true" : "false")">
+    <header class="toolbar">
+        <h1><Icon Type="file-text" />@PageName</h1>
+        @if (allowed && LogId == null)
+        {
+            <div class="actions">
+                @if (TraceKey != null)
+                {
+                    <button type="button" @onclick="BackToLogs"><Icon Type="arrow-left" />返回日志</button>
+                }
+                <ObservationSelect Label="时间范围" IconType="clock-circle" Options="ObservationTime.HourOptions" @bind-Value="hours" @bind-Value:after="SearchAsync" />
+                <ObservationSelect Label="自动刷新" IconType="@(interval > 0 ? "sync" : "pause-circle")" Active="@(interval > 0)" Options="refreshOptions"
+                                   @bind-Value="interval" @bind-Value:after="ChangeRefresh" Disabled="@(hours == 0 || query?.Page > 1)" />
+                <button type="button" title="刷新" aria-label="刷新日志" @onclick="SearchAsync" disabled="@busy"><Icon Type="reload" Spin="busy" /></button>
+            </div>
+        }
+        @if (LogId != null)
+        {
+            <button type="button" @onclick="BackToLogs"><Icon Type="arrow-left" />返回日志</button>
+        }
+    </header>
+    @if (allowed && LogId == null)
+    {
+        <form class="filters" @onsubmit="SearchAsync" @onsubmit:preventDefault>
+            <label class="field keyword"><Icon Type="search" /><input type="search" aria-label="关键词" placeholder="搜索日志正文或事件名称" maxlength="256" @bind="keyword" @bind:event="oninput" /></label>
+            <div class="sources" @key="sourceRevision">
+                <ObservationFilter Label="服务名称" AllLabel="全部服务" Names="services" @bind-Value="service" @bind-Value:after="SourceChangedAsync" />
+                <ObservationFilter Label="环境" AllLabel="全部环境" IconType="cloud" Names="environments" @bind-Value="environment" @bind-Value:after="SourceChangedAsync" />
+                <ObservationFilter Label="机器名称" AllLabel="全部机器" IconType="desktop" Names="machines" @bind-Value="machineName" @bind-Value:after="SearchAsync" />
+            </div>
+            <button class="@(showIds ? "on" : null)" type="button" aria-label="链路筛选" aria-expanded="@(showIds ? "true" : "false")" @onclick="() => showIds = !showIds">
+                <Icon Type="branches" />链路
+                @if (!string.IsNullOrWhiteSpace(trace) || !string.IsNullOrWhiteSpace(span))
+                {
+                    <b title="已填写链路条件">@(string.IsNullOrWhiteSpace(trace) || string.IsNullOrWhiteSpace(span) ? 1 : 2)</b>
+                }
+            </button>
+            <button class="primary" type="submit" disabled="@busy"><Icon Type="search" />查询</button>
+            <button type="button" title="重置筛选" aria-label="重置筛选" @onclick="ResetAsync"><Icon Type="undo" /></button>
+            @if (showIds)
+            {
+                <div class="extra">
+                    <input type="search" aria-label="Trace ID" placeholder="Trace ID" readonly="@(TraceKey != null)" @bind="trace" @bind:event="oninput" />
+                    <input type="search" aria-label="Span ID" placeholder="Span ID" readonly="@(SpanKey != null)" @bind="span" @bind:event="oninput" />
+                </div>
+            }
+            @if (hours == 0)
+            {
+                <div class="extra"><ObservationTimeRange @bind-Start="from" @bind-End="until" /></div>
+            }
+        </form>
+        <div class="facets" aria-label="日志级别">
+            <button aria-pressed="@(level == null ? "true" : "false")" @onclick="() => SetLevelAsync(null)">全部 <b>@counts.Sum()</b></button>
+            @foreach (var index in levelOrder)
+            {
+                <button class="level-@index" aria-pressed="@(level == index ? "true" : "false")" @onclick="() => SetLevelAsync(index)"><i></i>@Levels[index] <b>@counts[index]</b></button>
+            }
+        </div>
+        <div class="distribution" aria-hidden="true">
+            @foreach (var index in levelOrder)
+            {
+                <i class="level-@index" style="flex-grow:@counts[index]"></i>
+            }
+        </div>
+    }
+    @if (error != null)
+    {
+        <div class="notice" role="alert"><Icon Type="exclamation-circle" />@error
+            @if (permissionFailed) { <button @onclick="InitializeAsync">重试</button> }
+            else if (allowed && LogId != null) { <button @onclick="() => error = null">重试</button> }
+        </div>
+    }
+    else if (refreshFailed)
+    {
+        <div class="notice" role="alert"><Icon Type="exclamation-circle" />自动刷新失败，当前显示上次结果@(interval > 0 ? "，将在下个周期重试" : "，自动刷新已关闭")</div>
+    }
+    @if (allowed && LogId is long logId && error == null)
+    {
+        <div class="direct">
+            <LogInspector @key="logId" Id="logId" CanTrace="canTrace" OnOpenTrace="OpenTrace" />
+        </div>
+    }
+    else if (allowed && LogId == null)
+    {
+        <div class="log-workspace @(showDetail ? "inspecting" : null)">
+                <section class="stream" id="@streamId" aria-label="日志列表">
+                    <div class="stream-head">
+                        <strong>日志流 <b>@results.Total</b></strong>
+                        @if (updated != null) { <small>@updated.Value.ToString("HH:mm:ss") 更新</small> }
+                        <div class="pager">
+                            <ObservationSelect Label="每页条数" Width="74px" Options="sizeOptions" @bind-Value="size" @bind-Value:after="SearchAsync" />
+                            <button title="上一页" aria-label="上一页" disabled="@(busy || query is not { Page: > 1 })" @onclick="() => PageAsync(-1)"><Icon Type="left" /></button>
+                            <span>@(query?.Page ?? 1) / @Math.Max(1, (results.Total + size - 1) / size)</span>
+                            <button title="下一页" aria-label="下一页" disabled="@(busy || query == null || query.Page * size >= results.Total)" @onclick="() => PageAsync(1)"><Icon Type="right" /></button>
+                        </div>
+                    </div>
+                    <div class="list" @key="(query?.Page, size)">
+                        <div class="line headings"><span>时间 <Icon Type="arrow-down" /></span><span>级别</span><span>服务 / 环境</span><span>日志内容</span></div>
+                        @foreach (var log in results.List ?? [])
+                        {
+                            var severity = Group(log.SeverityNumber);
+                            <button type="button" class="line log-row level-@severity" aria-pressed="@(selected == log.Id ? "true" : "false")" @key="log.Id" @onclick="() => Select(log.Id)">
+                                <time title="@log.Time.ToLocalTime().ToString("O")">@log.Time.ToLocalTime().ToString("HH:mm:ss.fff")<small>@log.Time.ToLocalTime().ToString("yyyy-MM-dd")</small></time>
+                                <span class="badge" title="@log.SeverityText">@Levels[severity]</span>
+                                <span class="origin" title="@log.Service">@(log.Service ?? "未标记服务")<small>@(log.Environment ?? "未标记环境")</small></span>
+                                <span class="preview">@(log.Body ?? (log.EventName.Length > 0 ? log.EventName : "无正文"))</span>
+                                @if (log.TraceId != null) { <span class="linked" title="@log.TraceId"><Icon Type="branches" /></span> }
+                            </button>
+                        }
+                        @if (busy && results.Total == 0) { <p role="status"><Icon Type="loading" /> 正在加载日志</p> }
+                        else if (error == null && results.Total == 0) { <p><Icon Type="file-search" /> 没有符合条件的日志</p> }
+                    </div>
+                </section>
+            @if (selected is long id)
+            {
+                <ObservationSplitter Label="调整日志流宽度" Controls="@streamId" MinimumDetailWidth="320" />
+                <LogInspector @key="id" Id="id" CanTrace="canTrace" OnOpenTrace="OpenTrace" OutsidePage="@(results.List?.Any(row => row.Id == id) != true)" OnClose="CloseDetail" />
+            }
+        </div>
+    }
+</div>
+@if (allowed && canTrace)
+{
+    <Traces LogTarget="traceTarget" OnDismiss="CloseTrace" />
+}
+
+@code {
+    /// <summary>独立详情标签对应的日志接收编号</summary>
+    [Parameter] public long? LogId { get; set; }
+
+
+    /// <summary>同链路与同节点日志标签限定的链路标识</summary>
+    [Parameter] public string? TraceKey { get; set; }
+
+
+    /// <summary>同节点日志标签限定的节点标识</summary>
+    [Parameter] public string? SpanKey { get; set; }
+
+
+    /// <summary>关联日志所在的本地自然日</summary>
+    [Parameter] public string? DayKey { get; set; }
+
+
+    /// <summary>区分日志查询和两个关联日志视图</summary>
+    private string PageName => TraceKey == null ? "日志查询" : SpanKey == null ? "同链路日志" : "同节点日志";
+
+
+    private readonly string streamId = $"log-stream-{Guid.NewGuid():N}";
+    private string pagePath = "observability/logs";
+    private DateTime logDay;
+    internal static readonly string[] Levels = ["未指定", "Trace", "Debug", "Info", "Warn", "Error", "Fatal"];
+    private static readonly int[] levelOrder = [5, 4, 3, 2, 1, 6, 0];
+    private int[] counts = new int[7];
+    private static readonly (int Value, string Label)[] refreshOptions = [(0, "自动刷新：关"), (5, "每 5 秒"), (15, "每 15 秒"), (30, "每 30 秒"), (60, "每 60 秒")];
+    private static readonly (int Value, string Label)[] sizeOptions = [(10, "10 条"), (20, "20 条"), (50, "50 条"), (100, "100 条")];
+    private int hours = 24, size = 20, interval;
+    private int? level;
+    private string? keyword, service, environment, machineName, trace, span, error;
+    private string[] services = [], environments = [], machines = [];
+    private int sourceRevision;
+    private bool allowed, canTrace, showIds, showDetail, busy, refreshFailed, refreshing, permissionFailed;
+    private DateTime? from, until;
+    private DateTime? updated;
+    private long? selected;
+    private (string TraceId, string? SpanId)? traceTarget;
+    private ElementReference traceTrigger;
+    private bool restoreTraceFocus;
+    private LogSearchRequest? query;
+    private PageListDto<LogSummary> results = new();
+    private CancellationTokenSource? pending;
+    private PeriodicTimer? refresh;
+    private bool disposed;
+
+
+    /// <summary>按 OTLP 严重级别编号分组</summary>
+    internal static int Group(int number) => number is >= 1 and <= 24 ? (number - 1) / 4 + 1 : 0;
+
+
+    /// <summary>用接收编号末位或关联标识区分日志标签</summary>
+    public RenderFragment GetPageTitle() => @<span>@(LogId is long id ? $"日志 {id.ToString("D8")[^8..]}" : (SpanKey ?? TraceKey) is { Length: >= 8 } key ? $"{PageName} {key[..8]}" : PageName)</span>;
+
+
+    /// <summary>切回原日志查询标签</summary>
+    private void BackToLogs() => NavigationManager.NavigateTo("observability/logs");
+
+
+    /// <summary>记录当前日志标签的地址</summary>
+    protected override Task OnInitializedAsync()
+    {
+
+        pagePath = NavigationManager.ToBaseRelativePath(NavigationManager.Uri);
+        return InitializeAsync();
+
+    }
+
+
+    /// <summary>权限加载成功后进入列表、关联日志标签或指定日志</summary>
+    private async Task InitializeAsync()
+    {
+
+        permissionFailed = false;
+        error = null;
+        var functions = await Requests.LoadFunctionsAsync();
+        if (disposed) return;
+        if (functions == null)
+        {
+            permissionFailed = true;
+            error = ObservationRequest.PermissionError;
+            return;
+        }
+        canTrace = functions.Contains(ObservationRequest.Traces);
+        allowed = functions.Contains(ObservationRequest.Logs);
+        if (!allowed)
+        {
+            error = "当前账号无日志权限或未启用观测查询";
+            return;
+        }
+        NavigationManager.LocationChanged += OnLocationChanged;
+        Requests.AccessDenied += OnAccessDenied;
+        if (LogId != null)
+        {
+            if (LogId <= 0)
+            {
+                allowed = false;
+                error = "日志编号无效";
+            }
+            return;
+        }
+        var now = DateTime.Now;
+        until = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0);
+        from = until.Value.AddHours(-1);
+        if (TraceKey != null)
+        {
+            if (TraceKey.Length != 32 || !TraceKey.All(Uri.IsHexDigit) ||
+                SpanKey != null && (SpanKey.Length != 16 || !SpanKey.All(Uri.IsHexDigit)) ||
+                !DateTime.TryParseExact(DayKey, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out logDay) || logDay == DateTime.MaxValue.Date)
+            {
+                allowed = false;
+                error = "关联日志标识或日期无效";
+                return;
+            }
+            SetRelatedFilters();
+        }
+        await SearchAsync();
+
+    }
+
+
+    /// <summary>权限失效时停止刷新并清除日志，只有链路被拒时保留日志查询</summary>
+    private void OnAccessDenied(string function)
+    {
+
+        if (function == ObservationRequest.Logs)
+        {
+            restoreTraceFocus = false;
+            services = environments = machines = [];
+            service = environment = machineName = keyword = null;
+            trace = TraceKey;
+            span = SpanKey;
+            sourceRevision++;
+            _ = Invalid("当前账号无日志权限或未启用观测查询");
+        }
+        else if (function == ObservationRequest.Traces && traceTarget.HasValue)
+        {
+            CloseTrace();
+            Message.Warning("当前账号无链路查询权限");
+        }
+        else return;
+        _ = InvokeAsync(StateHasChanged);
+
+    }
+
+
+    /// <summary>离开日志页时收起链路抽屉并暂停刷新</summary>
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args)
+    {
+
+        if (NavigationManager.ToBaseRelativePath(args.Location) != pagePath)
+        {
+            PauseRefresh();
+            restoreTraceFocus = false;
+            if (traceTarget.HasValue)
+            {
+                traceTarget = null;
+                _ = InvokeAsync(StateHasChanged);
+            }
+            return;
+        }
+        ChangeRefresh();
+
+    }
+
+
+    /// <summary>原地查看日志对应的链路，暂停刷新以保留选中记录</summary>
+    private void OpenTrace((string TraceId, string? SpanId, ElementReference Button) target)
+    {
+
+        PauseRefresh();
+        pending?.Cancel();
+        traceTrigger = target.Button;
+        traceTarget = (target.TraceId, target.SpanId);
+
+    }
+
+
+    /// <summary>收起链路并恢复日志页的刷新周期</summary>
+    private void CloseTrace()
+    {
+
+        if (!traceTarget.HasValue) return;
+        traceTarget = null;
+        restoreTraceFocus = error == null;
+        ChangeRefresh();
+
+    }
+
+
+    /// <summary>日志页解除交互限制后再恢复原按钮的焦点</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+
+        if (!restoreTraceFocus) return;
+        restoreTraceFocus = false;
+        await traceTrigger.FocusAsync(preventScroll: true);
+
+    }
+
+
+    /// <summary>切换服务或环境时重置机器筛选</summary>
+    private Task SourceChangedAsync()
+    {
+
+        machineName = null;
+        machines = [];
+        return SearchAsync();
+
+    }
+
+
+    /// <summary>将筛选输入转换为有明确时间边界的查询</summary>
+    private Task SearchAsync()
+    {
+
+        if (hours == 0) StopRefresh();
+        var end = DateTimeOffset.Now;
+        var start = end.AddHours(-hours);
+        if (hours == 0 && !ObservationTime.TryRange(from, until, out start, out end))
+            return Invalid(ObservationTime.InvalidRange);
+        var request = new LogSearchRequest
+        {
+            StartTime = start, EndTime = end, PageSize = size, Keyword = keyword?.Trim(), Service = service?.Trim(),
+            Environment = environment?.Trim(), MachineName = machineName, Level = level,
+            TraceId = string.IsNullOrWhiteSpace(trace) ? null : trace.Trim(), SpanId = string.IsNullOrWhiteSpace(span) ? null : span.Trim()
+        };
+        if (request.TraceId is { Length: > 0 } traceId && (traceId.Length != 32 || !traceId.All(Uri.IsHexDigit)))
+            return Invalid("Trace ID 须为 32 位十六进制字符");
+        if (request.SpanId is { Length: > 0 } spanId && (spanId.Length != 16 || !spanId.All(Uri.IsHexDigit)))
+            return Invalid("Span ID 须为 16 位十六进制字符");
+        return LoadAsync(request);
+
+    }
+
+
+    /// <summary>输入无效时清除旧查询并暂停刷新</summary>
+    private Task Invalid(string message)
+    {
+
+        pending?.Cancel();
+        StopRefresh();
+        ClearResults();
+        error = message;
+        return Task.CompletedTask;
+
+    }
+
+
+    /// <summary>只接受最新请求的结果，自动刷新遇到临时故障时保留上次结果和选中状态</summary>
+    private async Task LoadAsync(LogSearchRequest request, bool automatic = false)
+    {
+
+        pending?.Cancel();
+        using var operation = new CancellationTokenSource();
+        pending = operation;
+        refreshing = automatic;
+        busy = true;
+        if (!automatic)
+        {
+            error = null;
+            ClearResults();
+        }
+        try
+        {
+            using var message = await Http.PostAsJsonAsync("ObservabilityLog/Search", request, operation.Token);
+            message.EnsureSuccessStatusCode();
+            var response = await message.Content.ReadFromJsonAsync<LogSearchResponse>(JsonHelper.DeserializeOpts, operation.Token);
+            operation.Token.ThrowIfCancellationRequested();
+            if (response == null) throw new JsonException();
+            error = null;
+            refreshFailed = false;
+            query = request;
+            counts = response.LevelCounts;
+            services = response.Services;
+            environments = response.Environments;
+            machines = response.MachineNames;
+            results = response.Page;
+            updated = DateTime.Now;
+            if (!automatic)
+                selected = results.List?.FirstOrDefault()?.Id;
+            else if (results.List is not { Count: > 0 })
+            {
+                selected = null;
+                showDetail = false;
+            }
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or OperationCanceledException)
+        {
+            if (operation.IsCancellationRequested || Requests.HandleDenied(exception, ObservationRequest.Logs)) return;
+            if (automatic && ObservationRequest.IsTransient(exception))
+                refreshFailed = true;
+            else
+                await Invalid("日志查询失败，请检查访问权限或稍后重试");
+        }
+        finally
+        {
+            if (pending == operation)
+            {
+                pending = null;
+                refreshing = false;
+                busy = false;
+            }
+        }
+
+    }
+
+
+    /// <summary>移除失效的列表、统计和详情</summary>
+    private void ClearResults()
+    {
+
+        selected = null;
+        query = null;
+        updated = null;
+        counts = new int[7];
+        results = new();
+        showDetail = false;
+        refreshFailed = false;
+
+    }
+
+
+    /// <summary>暂停定时器和在途自动刷新，保留刷新周期和手动查询</summary>
+    private void PauseRefresh()
+    {
+
+        refresh?.Dispose();
+        refresh = null;
+        if (refreshing) pending?.Cancel();
+
+    }
+
+
+    /// <summary>启用滚动时间窗口定时查询</summary>
+    private void ChangeRefresh()
+    {
+
+        PauseRefresh();
+        if (interval > 0 && hours != 0 && !traceTarget.HasValue)
+        {
+            refresh = new PeriodicTimer(TimeSpan.FromSeconds(interval));
+            _ = RefreshAsync(refresh);
+        }
+
+    }
+
+
+    /// <summary>沿用已提交条件，避免覆盖未提交的筛选输入或并发刷新</summary>
+    private async Task RefreshAsync(PeriodicTimer timer)
+    {
+
+        while (await timer.WaitForNextTickAsync())
+        {
+            if (busy || traceTarget.HasValue || query is not { Page: 1 } || timer != refresh) continue;
+            var now = DateTimeOffset.Now;
+            await InvokeAsync(async () =>
+            {
+                await LoadAsync(query with { StartTime = now.AddHours(-hours), EndTime = now }, true);
+                StateHasChanged();
+            });
+        }
+
+    }
+
+
+    /// <summary>停用自动刷新</summary>
+    private void StopRefresh()
+    {
+
+        interval = 0;
+        PauseRefresh();
+
+    }
+
+
+    /// <summary>按固定查询窗口翻页</summary>
+    private Task PageAsync(int delta)
+    {
+
+        StopRefresh();
+        return LoadAsync(query! with { Page = query.Page + delta });
+
+    }
+
+
+    /// <summary>选择严重级别</summary>
+    private Task SetLevelAsync(int? value)
+    {
+
+        level = value;
+        return SearchAsync();
+
+    }
+
+
+    /// <summary>查看选中记录</summary>
+    private void Select(long id)
+    {
+
+        selected = id;
+        showDetail = true;
+
+    }
+
+
+    /// <summary>关闭单条日志</summary>
+    private void CloseDetail()
+    {
+
+        selected = null;
+        showDetail = false;
+
+    }
+
+
+    /// <summary>还原当前关联标签的标识和初始时间范围</summary>
+    private void SetRelatedFilters()
+    {
+
+        from = logDay;
+        until = logDay.AddDays(1);
+        hours = 0;
+        showIds = true;
+        trace = TraceKey;
+        span = SpanKey;
+
+    }
+
+
+    /// <summary>恢复默认查询条件</summary>
+    private Task ResetAsync()
+    {
+
+        StopRefresh();
+        hours = 24;
+        keyword = service = environment = machineName = trace = span = null;
+        level = null;
+        showIds = false;
+        if (TraceKey != null) SetRelatedFilters();
+        return SearchAsync();
+
+    }
+
+
+    /// <summary>停止计时、导航监听及网络读取</summary>
+    public void Dispose()
+    {
+
+        disposed = true;
+        NavigationManager.LocationChanged -= OnLocationChanged;
+        Requests.AccessDenied -= OnAccessDenied;
+        StopRefresh();
+        pending?.Cancel();
+
+    }
+}

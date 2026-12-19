@@ -1,0 +1,396 @@
+@page "/observability/metrics"
+@attribute [ReuseTabsPageTitle("性能监控")]
+@using Application.Model.Observability
+@using System.Globalization
+@using System.Text.Json
+@using static Admin.App.Pages.Observability.MetricChart
+@implements IDisposable
+@inject ObservationRequest Requests
+
+<div class="observability-explorer metrics" aria-busy="@(busy ? "true" : "false")">
+    <header class="toolbar">
+        <h1><Icon Type="line-chart" />性能监控</h1>
+        @if (allowed)
+        {
+            <div class="actions">
+                <div class="sources" @key="sourceRevision">
+                    <ObservationFilter Label="服务" AllLabel="全部服务" Names="services" @bind-Value="service" @bind-Value:after="SourceChangedAsync" />
+                    <ObservationFilter Label="环境" AllLabel="全部环境" IconType="cloud" Names="environments" @bind-Value="environment" @bind-Value:after="SourceChangedAsync" />
+                    <ObservationFilter Label="机器名称" AllLabel="全部机器" IconType="desktop" Names="machines" @bind-Value="machineName" @bind-Value:after="SearchAsync" />
+                </div>
+                <ObservationSelect Label="时间范围" IconType="clock-circle" Options="minuteOptions" @bind-Value="minutes" @bind-Value:after="SearchAsync" />
+                <button class="refresh" title="刷新" aria-label="刷新指标" @onclick="SearchAsync" disabled="@busy"><Icon Type="reload" Spin="@busy" /></button>
+                @if (canTrace)
+                {
+                    <button class="trace" disabled="@(data == null || busy)" @onclick="OpenTraces"><Icon Type="branches" />查看链路</button>
+                }
+            </div>
+        }
+    </header>
+    @if (allowed && minutes == 0)
+    {
+        <form class="dates" @onsubmit="SearchAsync" @onsubmit:preventDefault>
+            <ObservationTimeRange @bind-Start="from" @bind-End="until" />
+            <button class="primary" type="submit" disabled="@busy"><Icon Type="search" />查询</button>
+        </form>
+    }
+    @if (error != null)
+    {
+        <div class="notice" role="alert"><Icon Type="exclamation-circle" />@error
+            @if (permissionFailed) { <button @onclick="InitializeAsync">重试</button> }
+        </div>
+    }
+    @if (busy)
+    {
+        <div class="state" role="status"><Icon Type="loading" />正在查询指标</div>
+    }
+    else if (data != null || history.Count > 0)
+    {
+        <div class="context">
+            @if (history.Count > 0)
+            {
+                <button @onclick="BackAsync"><Icon Type="arrow-left" />返回上一级</button>
+            }
+            @if (data is { } loaded)
+            {
+                var first = loaded.Summary.StartTime.ToLocalTime();
+                var last = loaded.Summary.EndTime.ToLocalTime();
+                var format = first.Offset == last.Offset ? "MM-dd HH:mm" : "MM-dd HH:mm zzz";
+                <span class="window">@first.ToString(format) 至 @last.ToString(format)</span>
+                <span>间隔 @(loaded.IntervalSeconds < 60 ? $"{loaded.IntervalSeconds} 秒" : $"{loaded.IntervalSeconds / 60} 分钟")</span>
+                @if (loaded.Summary.EndTime - loaded.Summary.StartTime > TimeSpan.FromMinutes(1) && loaded.Buckets.LastOrDefault(item => HasValues(item, category)) is { } latest)
+                {
+                    <button class="zoom" @onclick="() => ZoomAsync(latest)"><Icon Type="zoom-in" />聚焦最近采样</button>
+                }
+            }
+        </div>
+    }
+    @if (data is { } result)
+    {
+        var total = result.Summary;
+        @if (result.SourcesTruncated)
+        {
+            <div class="notice incomplete" role="note"><Icon Type="warning" />来源候选已达查询上限，部分选项可能未显示。当前筛选范围的统计未截断。</div>
+        }
+        @if (result.SkippedPoints > 0)
+        {
+            <div class="notice incomplete" role="note"><Icon Type="warning" />已跳过 @result.SkippedPoints 个无效或不支持的采样点，统计可能不完整。</div>
+        }
+        @if (result.IncompleteMetrics.Length > 0)
+        {
+            <div class="notice incomplete" role="note">
+                <Icon Type="warning" />
+                <span>缺少累计基线：@string.Join("、", result.IncompleteMetrics.Select(MetricLabel))。仅统计可确认的增量，汇总可能偏低。</span>
+            </div>
+        }
+        @if (!hasSamples)
+        {
+            <div class="state"><Icon Type="file-search" />@(result.IncompleteMetrics.Length > 0 ? "暂无可计算的性能指标" : "没有符合条件的性能指标")<button @onclick="ResetAsync">重置筛选</button></div>
+        }
+        else
+        {
+            <div class="totals">
+                @foreach (var tile in overview)
+                {
+                    var value = tile.Read(total);
+                    <div class="stat" style="--tone:@tile.Color">
+                        <span><i></i>@tile.Name</span>
+                        <strong title="@value">@Format(value)</strong>
+                    </div>
+                }
+            </div>
+            <nav aria-label="指标分类">
+                @foreach (var group in groups)
+                {
+                    <button aria-pressed="@(category == group ? "true" : "false")" @onclick="() => category = group">@group</button>
+                }
+            </nav>
+            <div class="sections" @key="result">
+                @foreach (var section in sections.Where(section => category == groups[0] || section.Title == category))
+                {
+                    <section class="group" @key="section.Title">
+                        <h2><Icon Type="@section.Icon" />@section.Title</h2>
+                        <div class="charts">
+                            @foreach (var chart in section.Charts)
+                            {
+                                <MetricChart @key="chart.Title" Data="result" Title="@chart.Title" Unit="@chart.Unit" Curves="chart.Curves" OnZoom="ZoomAsync" />
+                            }
+                        </div>
+                    </section>
+                }
+            </div>
+        }
+    }
+</div>
+
+@code {
+    /// <summary>共用单位的一组指标曲线</summary>
+    private sealed record Chart(string Title, string Unit, params Curve[] Curves);
+
+    /// <summary>固定性能监控分组</summary>
+    private sealed record Section(string Title, string Icon, params Chart[] Charts);
+
+    private const string Blue = "#196bc5", Green = "#067e73", Amber = "#b36204", Red = "#c8374d", Indigo = "#6354bc";
+    private static readonly Curve[] overview =
+    [
+        new("请求总量", Blue, item => item.Requests), new("平均 QPS", Green, item => item.Qps),
+        new("平均耗时 (ms)", Blue, item => item.AverageMs), new("P95 (ms)", Amber, item => item.P95Ms),
+        new("P99 (ms)", Indigo, item => item.P99Ms), new("错误率 (%)", Red, item => item.ErrorPercent)
+    ];
+    private static readonly Section[] sections =
+    [
+        new("请求", "api",
+            new("请求吞吐", "次 / 秒", new Curve("QPS", Green, item => item.Qps)),
+            new("请求耗时", "ms", new Curve("平均", Blue, item => item.AverageMs), new Curve("P95", Amber, item => item.P95Ms), new Curve("P99", Indigo, item => item.P99Ms)),
+            new("请求错误率", "%", new Curve("错误率", Red, item => item.ErrorPercent))),
+        new("运行时", "dashboard",
+            new("CPU 占用", "核", new Curve("平均使用", Blue, item => item.CpuCores)),
+            new("进程内存", "MiB", new Curve("工作集", Green, item => item.MemoryMiB)),
+            new("垃圾回收", "次", new Curve("GC", Amber, item => item.Collections)),
+            new("线程池", "个", new Curve("线程", Indigo, item => item.Threads), new Curve("排队项", Amber, item => item.QueueLength))),
+        new("依赖", "deployment-unit",
+            new("PostgreSQL", "ms", new Curve("平均耗时", Blue, item => item.DatabaseMs)),
+            new("HttpClient", "ms", new Curve("平均耗时", Green, item => item.ClientMs)),
+            new("调用次数", "次", new Curve("PostgreSQL", Blue, item => item.DatabaseCalls), new Curve("HttpClient", Green, item => item.ClientCalls))),
+        new("后台任务", "schedule",
+            new("任务执行", "次", new Curve("执行", Blue, item => item.Executions), new Curve("失败", Red, item => item.Failures), new Curve("重试", Amber, item => item.Retries)),
+            new("任务耗时", "ms", new Curve("平均耗时", Green, item => item.TaskMs)))
+    ];
+    private static readonly string[] groups = ["全部", .. sections.Select(section => section.Title)];
+    private readonly Stack<MetricQueryRequest> history = [];
+    private string category = groups[0];
+    private static readonly (int Value, string Label)[] minuteOptions = [(15, "最近 15 分钟"), (60, "最近 1 小时"), (360, "最近 6 小时"), (1440, "最近 24 小时"), (10080, "最近 7 天"), (0, "自定义时间")];
+    private string? service, environment, machineName;
+    private string[] services = [], environments = [], machines = [];
+    private int sourceRevision;
+    private int minutes = 1440;
+    private DateTime? from, until;
+    private bool allowed, canTrace, busy, permissionFailed;
+    private string? error;
+    private MetricQueryRequest? query;
+    private MetricQueryResponse? data;
+    private bool hasSamples;
+    private CancellationTokenSource? pending;
+    private bool disposed;
+
+
+    /// <summary>初始化性能监控页面</summary>
+    protected override Task OnInitializedAsync() => InitializeAsync();
+
+
+    /// <summary>权限加载成功后决定查询和链路入口</summary>
+    private async Task InitializeAsync()
+    {
+
+        permissionFailed = false;
+        error = null;
+        var functions = await Requests.LoadFunctionsAsync();
+        if (disposed) return;
+        if (functions == null)
+        {
+            permissionFailed = true;
+            error = ObservationRequest.PermissionError;
+            return;
+        }
+        allowed = functions.Contains(ObservationRequest.Metrics);
+        canTrace = functions.Contains(ObservationRequest.Traces);
+        if (!allowed)
+        {
+            error = "当前账号无性能监控权限或未启用观测查询";
+            return;
+        }
+        Requests.AccessDenied += OnAccessDenied;
+        await SearchAsync();
+
+    }
+
+
+    /// <summary>权限失效后清除指标、来源候选与各级放大历史</summary>
+    private void OnAccessDenied(string function)
+    {
+
+        if (function != ObservationRequest.Metrics) return;
+        pending?.Cancel();
+        data = null;
+        query = null;
+        hasSamples = false;
+        history.Clear();
+        service = environment = machineName = null;
+        services = environments = machines = [];
+        sourceRevision++;
+        error = "当前账号无性能监控权限或未启用观测查询";
+        _ = InvokeAsync(StateHasChanged);
+
+    }
+
+
+    /// <summary>切换服务或环境时重置机器筛选</summary>
+    private Task SourceChangedAsync()
+    {
+
+        machineName = null;
+        machines = [];
+        return SearchAsync();
+
+    }
+
+
+    /// <summary>按完整分钟生成筛选窗口，刷新或重试相同条件时保留放大历史</summary>
+    private Task SearchAsync()
+    {
+
+        DateTimeOffset start, end;
+        if (minutes > 0)
+        {
+            var now = DateTimeOffset.UtcNow;
+            end = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMinute));
+            start = end.AddMinutes(-minutes);
+            from = start.LocalDateTime;
+            until = end.LocalDateTime;
+        }
+        else if (!ObservationTime.TryRange(from, until, out start, out end, query?.StartTime, query?.EndTime)) return LoadAsync(null);
+        var request = new MetricQueryRequest { StartTime = start, EndTime = end, Service = service, Environment = environment, MachineName = machineName };
+        if (request != query) history.Clear();
+        return LoadAsync(request);
+
+    }
+
+
+    /// <summary>取消旧查询并清除旧结果，输入无效时保留上次有效窗口的时间偏移</summary>
+    private async Task LoadAsync(MetricQueryRequest? request)
+    {
+
+        pending?.Cancel();
+        data = null;
+        hasSamples = false;
+        busy = false;
+        error = null;
+        if (request == null)
+        {
+            error = ObservationTime.InvalidRange;
+            return;
+        }
+        query = request;
+        using var operation = new CancellationTokenSource();
+        pending = operation;
+        busy = true;
+        try
+        {
+            var url = StringHelper.ModelToUriParam(request, "Metric/Query");
+            var response = await Http.GetFromJsonAsync<MetricQueryResponse>(url, JsonHelper.DeserializeOpts, operation.Token);
+            operation.Token.ThrowIfCancellationRequested();
+            if (response == null) throw new JsonException();
+            services = response.Services;
+            environments = response.Environments;
+            machines = response.MachineNames;
+            if (response.LimitExceeded)
+            {
+                error = response.SourcesTruncated ? "指标数据量过大，来源候选仅显示部分选项，请缩短时间范围后重查" : "指标数据量过大，请缩短时间范围或指定服务、环境和机器后重查";
+                return;
+            }
+            data = response;
+            hasSamples = overview.Any(tile => tile.Read(response.Summary).HasValue) || response.Buckets.Any(item => HasValues(item, groups[0]));
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or OperationCanceledException)
+        {
+            if (!operation.IsCancellationRequested && !Requests.HandleDenied(exception, ObservationRequest.Metrics))
+                error = "性能指标查询失败，请检查访问权限或稍后重试";
+        }
+        finally
+        {
+            if (pending == operation)
+            {
+                pending = null;
+                busy = false;
+            }
+        }
+
+    }
+
+
+    /// <summary>将缺少累计基线的指标对应到面板名称</summary>
+    private static string MetricLabel(string name) => name switch
+    {
+        "http.server.request.duration" => "入站请求",
+        "http.client.request.duration" => "HttpClient",
+        "db.client.operation.duration" => "PostgreSQL",
+        "dotnet.process.cpu.time" => "CPU",
+        "dotnet.gc.collections" => "垃圾回收",
+        "netengine.task.executions" => "任务执行",
+        "netengine.task.retries" => "任务重试",
+        "netengine.task.duration" => "任务耗时",
+        _ => name
+    };
+
+
+    /// <summary>选择分类内存在采样的时段，保留实测零值</summary>
+    private static bool HasValues(MetricBucket item, string group) => sections.Any(section =>
+        (group == groups[0] || section.Title == group) && section.Charts.Any(chart => chart.Curves.Any(curve => curve.Read(item).HasValue)));
+
+
+    /// <summary>先按实际时间对齐整分钟，再显示本地起止时间，避免夏令时跳变</summary>
+    private Task ZoomAsync(MetricBucket item)
+    {
+
+        if (query == null || busy) return Task.CompletedTask;
+        history.Push(query);
+        var start = item.StartTime.AddTicks(-(item.StartTime.Ticks % TimeSpan.TicksPerMinute));
+        var end = item.EndTime.AddTicks((TimeSpan.TicksPerMinute - item.EndTime.Ticks % TimeSpan.TicksPerMinute) % TimeSpan.TicksPerMinute);
+        from = start.LocalDateTime;
+        until = end.LocalDateTime;
+        minutes = 0;
+        return LoadAsync(query with { StartTime = start, EndTime = end });
+
+    }
+
+
+    /// <summary>恢复放大前的服务、环境、机器和固定时间窗口</summary>
+    private Task BackAsync()
+    {
+
+        var prior = history.Pop();
+        service = prior.Service;
+        environment = prior.Environment;
+        machineName = prior.MachineName;
+        minutes = 0;
+        from = prior.StartTime.LocalDateTime;
+        until = prior.EndTime.LocalDateTime;
+        return LoadAsync(prior);
+
+    }
+
+
+    /// <summary>恢复全部来源和最近一天</summary>
+    private Task ResetAsync()
+    {
+
+        service = environment = machineName = null;
+        minutes = 1440;
+        category = groups[0];
+        return SearchAsync();
+
+    }
+
+
+    /// <summary>向链路标签传递已提交的查询窗口、服务、环境和机器</summary>
+    private void OpenTraces()
+    {
+
+        if (!canTrace || query == null || data == null) return;
+        var state = "metrics:" + JsonSerializer.Serialize(query);
+        NavigationManager.NavigateTo("observability/traces", new NavigationOptions { HistoryEntryState = state });
+
+    }
+
+
+    /// <summary>释放权限监听并终止未完成的查询</summary>
+    public void Dispose()
+    {
+
+        disposed = true;
+        Requests.AccessDenied -= OnAccessDenied;
+        pending?.Cancel();
+
+    }
+}

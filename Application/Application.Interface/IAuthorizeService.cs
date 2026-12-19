@@ -70,9 +70,9 @@ public interface IAuthorizeService
 
 
     /// <summary>
-    /// 用户功能授权检测
+    /// 用户功能授权检测，指定功能标识时要求路由明确绑定该功能
     /// </summary>
-    Task<bool> CheckFunctionAuthorizeAsync(long actorUserId, string module, string route);
+    Task<bool> CheckFunctionAuthorizeAsync(long actorUserId, string module, string route, string? requiredSign = null);
 
 
     /// <summary>

@@ -1,0 +1,18 @@
+<observation-splitter role="separator" tabindex="0" aria-orientation="vertical" aria-label="@Label" aria-controls="@Controls" data-min-detail="@MinimumDetailWidth" data-drawer-edge="@(DrawerEdge ? "true" : null)" title="拖动调整宽度，双击复位"></observation-splitter>
+
+@code {
+    /// <summary>分隔条的无障碍名称</summary>
+    [Parameter, EditorRequired] public required string Label { get; set; }
+
+
+    /// <summary>分隔条控制的面板标识</summary>
+    [Parameter, EditorRequired] public required string Controls { get; set; }
+
+
+    /// <summary>右侧详情面板保留的最小像素宽度</summary>
+    [Parameter, EditorRequired] public int MinimumDetailWidth { get; set; }
+
+
+    /// <summary>调整右侧抽屉外宽而非内部两栏的分配比例</summary>
+    [Parameter] public bool DrawerEdge { get; set; }
+}

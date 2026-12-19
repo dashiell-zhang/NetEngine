@@ -11,17 +11,17 @@
 | 目录或文件 | 职责 |
 |---|---|
 | `Program.cs` | 控制台菜单与数据库上下文选择 |
-| `appsettings.json` | Business、Log、EventBus 连接配置 |
+| `appsettings.json` | Business、Log、EventBus、Observability 连接配置 |
 | `Configuration/ToolDatabaseOptions.cs` | 配置读取、参数校验及上下文选项 |
 | `Factories` | 写上下文的 EF Core 设计时工厂 |
 | `Scripts/JsonIndexScript.cs` | JSON 索引差异 SQL 生成 |
-| `Migrations` | 首次生成迁移后创建，保存迁移和模型快照 |
+| `Migrations` | 按上下文保存迁移和模型快照，已包含观测库初始迁移 |
 
 设计时工厂由 EF Core 在工具程序集中发现，目录分类不改变 `Add-Migration -Context` 和 `Update-Database -Context` 的使用方式
 
 ## 配置与目标
 
-工具按所选上下文读取对应连接。模板提供 Business、Log、EventBus 三项连接，默认指向同一个数据库。拆库时分别配置对应项，缺少所选连接时工具会报错。 [工具连接配置](../Repository.Tool/appsettings.json)
+工具按所选上下文读取对应连接。Business、Log、EventBus 默认指向同一个数据库。可选的 [OTLP 接收端](ObservabilityServer.md) 使用独立的 Observability 连接，模板仅提供占位值。拆库时分别配置对应项，缺少所选连接时工具会报错。 [工具连接配置](../Repository.Tool/appsettings.json)
 
 配置文件随构建和发布复制到输出目录，设计时工厂按工具程序集位置读取，不依赖程序包管理控制台或终端的当前目录。修改项目配置后正常构建即可生效，不需要额外设置配置路径，也不读取 WebAPI 的配置
 
@@ -36,8 +36,9 @@
 | `Repository.DatabaseContext` | `Init1` | `Migrations` | `__EFMigrationsHistory_Business` |
 | `Logger.Database.Persistence.LogDatabaseContext` | `Init2` | `Migrations/LogDatabase` | `__EFMigrationsHistory_Log` |
 | `EventBus.Database.Persistence.EventBusDatabaseContext` | `Init3` | `Migrations/EventBusDatabase` | `__EFMigrationsHistory_EventBus` |
+| `Observability.Database.Persistence.ObservabilityDatabaseContext` | `InitObservability` | `Migrations/ObservabilityDatabase` | `__EFMigrationsHistory_Observability` |
 
-当前模板未包含迁移文件或模型快照。首次初始化空数据库时，先为所需上下文生成初始迁移，再应用到数据库。迁移依靠上下文关联隔离，目录本身不代表隔离。读上下文没有迁移工厂。QueueTask、QueueTaskTrace 和 TaskSetting 随其所属业务模型迁移
+模板已包含[观测库初始迁移](../Repository.Tool/Migrations/ObservabilityDatabase/20261215033448_InitObservability.cs)和对应的模型快照，初始化观测库时直接应用已有迁移。其他上下文尚无迁移时，先为所需上下文生成初始迁移，再应用到空数据库。迁移依靠上下文关联隔离，目录本身不代表隔离。读上下文没有迁移工厂。QueueTask、QueueTaskTrace 和 TaskSetting 随其所属业务模型迁移
 
 ### 追踪附表
 
@@ -73,7 +74,7 @@ Add-Migration Init3 -Context EventBusDatabaseContext -OutputDir Migrations/Event
 Update-Database -Context EventBusDatabaseContext
 ```
 
-即使三项连接指向同一个物理数据库，也要分别更新三个上下文，业务迁移不会自动创建日志或事件表。每个上下文使用自己的迁移历史表，已应用的迁移不会因为再次执行 Update-Database 而重复建表
+即使多项连接指向同一个物理数据库，也要分别更新启用的上下文，业务迁移不会自动创建日志、事件或观测表。每个上下文使用自己的迁移历史表，已应用的迁移不会因为再次执行 Update-Database 而重复建表
 
 已有迁移文件时，初始化其他空数据库或应用尚未执行的迁移，直接执行 Update-Database，不重复生成初始迁移：
 
@@ -83,6 +84,9 @@ Update-Database -Context LogDatabaseContext
 
 # 使用数据库事件后端时执行，Redis 后端可以省略
 Update-Database -Context EventBusDatabaseContext
+
+# 使用内置 OTLP 接收端时，在配置独立观测库连接后执行
+Update-Database -Context ObservabilityDatabaseContext
 ```
 
 后续只为发生模型变化的上下文使用新的迁移名称，例如：

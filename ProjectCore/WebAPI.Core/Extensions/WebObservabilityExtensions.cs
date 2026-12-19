@@ -14,7 +14,7 @@ public static class WebObservabilityExtensions
 {
 
     /// <summary>
-    /// 按完整路径段排除请求，并区分统一异常响应与正常业务校验
+    /// 按完整路径段排除请求，区分取消、超时等故障与正常业务校验
     /// </summary>
     public static OpenTelemetryOptions AddWebObservability(this WebApplicationBuilder builder)
     {
@@ -33,10 +33,25 @@ public static class WebObservabilityExtensions
             builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddAspNetCoreInstrumentation(web =>
             {
                 web.Filter = context => !segments.Any(segment => context.Request.Path.StartsWithSegments(segment));
+                web.EnrichWithHttpRequest = (activity, request) =>
+                {
+                    if (!activity.Recorded)
+                        return;
+
+                    var response = request.HttpContext.Response;
+                    response.OnStarting(() =>
+                    {
+                        response.Headers["TraceId"] = activity.TraceId.ToHexString();
+                        response.Headers.AppendCommaSeparatedValues("Access-Control-Expose-Headers", "TraceId");
+                        return Task.CompletedTask;
+                    });
+                };
                 web.EnrichWithHttpResponse = (activity, response) =>
                 {
                     var error = response.HttpContext.Features.Get<IExceptionHandlerFeature>()?.Error;
-                    if (error is not null and not OperationCanceledException && error.GetType().FullName != "Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException")
+                    if (error is OperationCanceledException { InnerException: not TimeoutException })
+                        activity.SetTag("netengine.cancelled", true);
+                    else if (error != null && error.GetType().FullName != "Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException")
                     {
                         activity.SetStatus(ActivityStatusCode.Error);
                         activity.SetTag("error.type", error.GetType().FullName);

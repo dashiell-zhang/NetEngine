@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using System.Runtime.CompilerServices;
 
 namespace SourceGenerator.Runtime.Pipeline;
 
@@ -159,7 +160,7 @@ public static class ProxyRuntime
 
 
     /// <summary>
-    /// 将 Task 调用适配为 ValueTask 并保留同步异常和取消状态
+    /// 将 Task 调用适配为 ValueTask，保留同步抛出的取消异常、内部超时和取消状态
     /// </summary>
     /// <typeparam name="T">返回值类型</typeparam>
     /// <param name="inner">实际执行目标方法的 Task 异步委托</param>
@@ -173,9 +174,9 @@ public static class ProxyRuntime
         }
         catch (OperationCanceledException ex)
         {
-            var completionSource = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-            completionSource.SetCanceled(ex.CancellationToken);
-            return new ValueTask<T>(completionSource.Task);
+            var builder = AsyncTaskMethodBuilder<T>.Create();
+            builder.SetException(ex);
+            return new ValueTask<T>(builder.Task);
         }
         catch (Exception ex)
         {

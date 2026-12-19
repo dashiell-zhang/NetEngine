@@ -1,0 +1,33 @@
+.metric-chart {
+    container-type: inline-size;
+    min-width: 0;
+    background: white;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 13px 14px;
+    color: var(--muted);
+    font-size: 12px;
+}
+header, .legends, .legends span, .dates, .no-series { display: flex; gap: 7px; align-items: center; }
+header { min-height: 21px; flex-wrap: wrap; }
+h3 { font-size: 14px; font-weight: 600; color: var(--ink); margin: 0; }
+time { font: 11px var(--mono); margin-left: auto; }
+.legends { flex-wrap: wrap; gap: 4px 12px; min-height: 22px; margin: 6px 0 9px; }
+.legends span { gap: 5px; }
+.legends i { width: 9px; height: 3px; border-radius: 2px; }
+.legends b { color: var(--ink); font: 600 12px var(--mono); }
+.chart-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 9px; }
+.axis, .dates { font: 11px/1.1 var(--mono); justify-content: space-between; }
+.axis { display: flex; flex-direction: column; text-align: right; }
+.dates { grid-column: 2; gap: 3px; }
+.plot { height: 132px; position: relative; min-width: 0; }
+.plot::before { content: ''; position: absolute; inset: 5px 0; background: repeating-linear-gradient(to bottom, #e6ecf3 0 1px, transparent 1px 25%); border-bottom: 1px solid var(--line); }
+.plot ::deep canvas { position: relative; }
+.hit { position: absolute; z-index: 1; top: 0; height: 100%; padding: 0; transform: translateX(-50%); border: 0; background: transparent; cursor: crosshair; }
+.hit.current { background: #2671bb18; box-shadow: inset 1px 0 #6098d2; }
+.no-series { color: var(--muted); height: 148px; justify-content: center; background: linear-gradient(transparent 49%, var(--line) 50%, transparent 51%) center / 100% 1px no-repeat; }
+@container (max-width: 335px) {
+    .dates span:nth-child(2) { display: none; }
+    header { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto 14px; row-gap: 3px; }
+    time { grid-column: 1 / -1; margin-left: 0; }
+}

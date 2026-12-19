@@ -16,6 +16,7 @@ flowchart TB
         AdminUI["Admin.App<br/>Blazor WebAssembly"]
         APIs["Admin.WebAPI / Client.WebAPI"]
         WorkerHost["TaskService<br/>任务宿主"]
+        Receiver["Observability.Server<br/>独立 OTLP 接收端"]
     end
 
     subgraph ProjectCore["ProjectCore：公共宿主能力"]
@@ -34,6 +35,7 @@ flowchart TB
     Events["Infrastructure/EventBus<br/>事件广播"]
     TraceCore["Infrastructure/Observability.Core<br/>消息追踪与 W3C 上下文传播"]
     Telemetry["Infrastructure/Observability<br/>OpenTelemetry 注册与 OTLP 导出"]
+    ObservationStore["Infrastructure/Observability.Database<br/>观测数据读写与保留"]
     DbCore["Infrastructure/Repository.Core<br/>公共 EF / PostgreSQL 机制"]
     Infra["其他 Infrastructure 组件<br/>日志、锁、ID、文件、短信、LLM"]
 
@@ -57,6 +59,9 @@ flowchart TB
     WebCore --> Models
     WebCore --> Telemetry
     WorkerHost --> Telemetry
+    Receiver --> ObservationStore
+    AppServices -->|管理端观测查询| ObservationStore
+    ObservationStore --> DbCore
     TaskCore --> Queue
     TaskCore -->|订阅配置变更| Events
     Events --> TraceCore
@@ -98,7 +103,7 @@ flowchart LR
 
 ## 3. 数据模型与存储归属
 
-下图表示模型与存储关系，三个数据库节点是逻辑存储目标，可以位于同一个 PostgreSQL 数据库，也可以分别部署
+下图表示模型与存储关系。业务、日志和事件可共用一个数据库或分别部署。内置 OTLP 接收端使用独立观测库，可与业务库位于同一 PostgreSQL 实例
 
 ```mermaid
 flowchart TB
@@ -106,18 +111,22 @@ flowchart TB
     Business["Repository.DatabaseContext<br/>业务实体 + 任务表映射"]
     Logger["Logger.Database<br/>LogDatabaseContext / Log"]
     Events["EventBus.Database<br/>EventBusDatabaseContext<br/>EventBusStream / EventBusMessage / EventBusTrace"]
+    Observations["Observability.Database<br/>ObservabilityDatabaseContext"]
     Core["Repository.Core<br/>CD / CUD、基础上下文<br/>分区支持、连接注册、健康检查"]
     BusinessDb[("业务存储<br/>业务表、QueueTask、QueueTaskTrace、TaskSetting")]
     LogDb[("日志存储<br/>Log")]
     EventDb[("事件存储<br/>EventBusStream、EventBusMessage、EventBusTrace")]
+    ObservationDb[("观测库<br/>TelemetryLog、TelemetrySpan、TelemetryMetric")]
 
     QueueModels -->|映射到| Business
     Business -.->|复用机制| Core
     Logger -.->|复用机制| Core
     Events -.->|复用机制| Core
+    Observations -.->|复用机制| Core
     Business -->|读写| BusinessDb
     Logger -->|读写| LogDb
     Events -->|读写| EventDb
+    Observations -->|读写| ObservationDb
 ```
 
 | 能力 | 归属与用途 |
@@ -127,6 +136,7 @@ flowchart TB
 | QueueTask.Database | 提供公共任务模型、泛型生产者、存储和管理能力，使用宿主指定的业务上下文 |
 | Logger.Database | 拥有 Log 模型、写入与查询上下文，对外提供组件入口 |
 | EventBus.Database | 管理广播位置、消息和追踪附表。三种实体都继承 CD，使用普通表 |
+| Observability.Database | 独立管理三类观测数据的按日分区和保留期，不读写 Logger.Database 的 Log 表 |
 
 `AddPostgreSqlContext<TContext>` 按具体上下文配置固定连接、迁移历史表和可选分区支持。内部使用 `UseNpgsql(connectionString)`，数据源及连接池交给 Npgsql 提供程序管理，不保证每个上下文类型独占连接池
 
@@ -230,7 +240,7 @@ flowchart TB
 
 ID 节点分配、续期及租约失效检查独立于普通业务缓存。共享 Redis 连接本身不替代节点所有权校验。相关用法：[分布式锁](DistributedLock.md)、[ID 生成器](IdentifierGenerator.md)
 
-## 6. 日志与事件
+## 6. 日志、事件与可观测性
 
 ### 6.1 数据库日志
 
@@ -272,6 +282,24 @@ flowchart LR
 EventBus 用于向所有相应运行实例广播通知；QueueTask 用于竞争领取后执行持久化工作。事件发布成功表示写入后端，不表示监听已经完成，也不与业务事务原子提交
 
 需要业务提交后可靠推进的动作，可以先在业务事务内创建 QueueTask，再由 Worker 调用目标服务或发布事件；接收端仍需幂等处理。相关用法：[数据库日志](DatabaseLogger.md)、[事件广播](EventBus.md)
+
+### 6.3 观测上报与查询
+
+实线表示启用采集后的默认上报路径和管理端查询方向，虚线表示可替换的上报路径。每个宿主只选择一个目标。
+
+```mermaid
+flowchart LR
+    Hosts["Client.WebAPI / Admin.WebAPI / TaskService"] --> SDK["OpenTelemetry SDK"]
+    SDK -->|HTTP/Protobuf| Receiver["Observability.Server"]
+    Receiver -->|写入与分区维护| Store[("PostgreSQL 观测库")]
+    UI["Admin.App"] -->|按权限查询| Admin["Admin.WebAPI / 应用查询服务"]
+    Admin -->|只读| Store
+    SDK -.->|可选 OTLP 目标| Collector["SigNoz Collector"]
+    Collector -.-> ClickHouse[("ClickHouse")]
+    SigNoz["SigNoz 面板"] -.->|查询| ClickHouse
+```
+
+[采集开关](Observability.md#从本机开始)和[管理端查询](ObservabilityServer.md#管理端接入)独立配置。切换到 [SigNoz](SigNoz.md#接入宿主) 后，新数据在 SigNoz 查看，管理端仍查询原观测库。
 
 ## 7. 同进程多业务库与拆分部署
 
@@ -321,7 +349,7 @@ flowchart LR
     Mapping --> Context["对应 DbContext 的模型构建"]
 ```
 
-普通业务项目通过 `Directory.Build.props` 隐式接入生成器及运行时。Infrastructure、Deployment 和生成器自身不参与这套默认引用；Logger.Database 和 EventBus.Database 为生成自身 EF 映射显式引用 Analyzer
+普通业务项目通过 `Directory.Build.props` 隐式接入生成器及运行时。Infrastructure、Deployment 和生成器自身不参与这套默认引用；Logger.Database、EventBus.Database 和 Observability.Database 为生成自身 EF 映射显式引用 Analyzer
 
 宿主调用 `BatchRegisterServices(traceBusinessMethods: telemetry.TraceMethods)` 时决定是否启用[业务方法追踪](SourceGenerator.md#trace)。关闭业务追踪时，日志、缓存、重试和并发限制仍按各自的特性执行。
 
@@ -338,14 +366,14 @@ flowchart LR
     SDK["global.json<br/>稳定版 .NET 11.0 SDK"] --> Build["构建解决方案"]
     Config["Repository.Tool/appsettings.json"] --> Tool["Repository.Tool<br/>Configuration / Factories / Scripts"]
     Tool -->|EF 设计时工厂| Migrations["按 Context 生成迁移"]
-    Migrations -->|审查后显式 Update-Database| Database[("选定的业务 / 日志 / 事件存储")]
+    Migrations -->|审查后显式 Update-Database| Database[("选定的业务 / 日志 / 事件 / 观测存储")]
     Tool -->|菜单选择上下文| IndexDiff["索引差异 SQL<br/>不自动执行"]
     DeployInput["Deployment 配置与模板"] --> Deploy["Deployment 生成器"]
     Deploy --> Files["Nginx / systemd / env 示例 / 流水线文件"]
     Files -->|由部署流程应用| Hosts["WebAPI / Admin.App / TaskService"]
 ```
 
-业务、日志和数据库事件分别拥有自己的迁移入口和历史表，读上下文复用对应写模型，不生成独立迁移。工具默认读取自身配置，不依赖启动 WebAPI；框架普通启动不自动执行数据库迁移
+业务、日志、数据库事件和观测库分别拥有自己的迁移入口和历史表，读上下文复用对应写模型，不生成独立迁移。工具默认读取自身配置，不依赖启动 WebAPI；框架普通启动不自动执行数据库迁移
 
 日志和事件与业务共用物理数据库时，仍分别管理各自表集合。多个业务上下文共享 QueueTask / QueueTaskTrace / TaskSetting 的场景，应单独明确这些共享物理表的唯一迁移归属
 
@@ -368,5 +396,6 @@ Deployment 只生成部署文件，不自动连接服务器或安装服务。健
 | 缓存和锁的代理使用 | [CacheableBehavior](../SourceGenerator/SourceGenerator.Runtime/Pipeline/Behaviors/CacheableBehavior.cs)、[ConcurrencyLimitBehavior](../SourceGenerator/SourceGenerator.Runtime/Pipeline/Behaviors/ConcurrencyLimitBehavior.cs) |
 | 默认及专用 Redis 锁注册 | [ServiceCollectionExtensions](../Infrastructure/DistributedLock.Redis/IServiceCollectionExtensions.cs) |
 | 观测注册与消息传播 | [宿主注册](../Infrastructure/Observability/ObservabilityServiceCollectionExtensions.cs)、[Web 请求采集](../ProjectCore/WebAPI.Core/Extensions/WebObservabilityExtensions.cs)、[W3C 上下文](../Infrastructure/Observability.Core/Tracing/W3CTraceContext.cs) |
+| 观测接收与查询 | [接收宿主](../Presentation/Observability.Server/Program.cs)、[观测库注册](../Infrastructure/Observability.Database/ObservabilityDatabaseExtensions.cs)、[查询服务](../Application/Application.Service/Observability) |
 | 日志接入 | [ILoggingBuilderExtensions](../Infrastructure/Logger.Database/ILoggingBuilderExtensions.cs) |
 | 数据库工具配置 | [ToolDatabaseOptions](../Repository.Tool/Configuration/ToolDatabaseOptions.cs) |

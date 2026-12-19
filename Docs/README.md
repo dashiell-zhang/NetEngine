@@ -18,8 +18,9 @@
 | [数据库工具](RepositoryTool.md) | 生成迁移或索引差异时 | 连接配置、EF Core 迁移、交互式 JSON 索引检查 |
 | [ID 生成器](IdentifierGenerator.md) | 接入日志、事件、队列及多实例发号时 | 共享 Redis、节点占用、租约有效性与故障处理 |
 | [数据库读写分离](DatabaseReadWriteSeparation.md) | 迁移查询、配置读库或规划多个读副本时 | 读写上下文、连接配置、一致性边界和健康检查 |
-| [OpenTelemetry](Observability.md) | 接入可选的链路、指标与日志时 | 宿主开关、业务方法、任务与事件的上下文传播、敏感数据和 OTLP |
-| [SigNoz Community](SigNoz.md) | 在本机部署观测服务时 | Docker Compose、接收端口、存储、排障与许可核对 |
+| [NetEngine 轻量接收端](ObservabilityServer.md) | 使用默认方案，在现有管理后台排查问题时 | [接入清单](ObservabilityServer.md#接入清单)、分区与保留期、[性能监控](ObservabilityServer.md#管理端性能监控)、[链路追踪](ObservabilityServer.md#管理端链路追踪)、[日志查询](ObservabilityServer.md#管理端日志查询) |
+| [OpenTelemetry](Observability.md) | 选择采集信号和上报目标时 | 宿主开关、采样与脱敏、业务方法和异步传播、[接收端选择](Observability.md#数据去向) |
+| [SigNoz Community](SigNoz.md) | 评估更大采集负载、自定义仪表盘或告警时 | Docker Compose 本机联调、[切换与回退](SigNoz.md#接入宿主)、验证和许可核对 |
 | [数据库日志](DatabaseLogger.md) | 调整日志吞吐、内存预算或排查日志积压时 | 非阻塞入队、重要日志预留缓冲、文件恢复、入库与监控指标 |
 | [本地文件日志](LocalFileLogger.md) | 调整文件日志吞吐或排查写入与清理故障时 | 非阻塞入队、追加失败回退、尾部恢复、清理范围与监控指标 |
 | [PostgreSQL 分区表](PostgreSqlPartitionTable.md) | 为新实体声明雪花 ID 分区或维护后续子分区时 | 实体注解、UTC+8 周期单位、Migration SQL 和 Repository.Core 显式维护 |
@@ -37,6 +38,7 @@
 - 修改并发控制、缓存防击穿或任务执行锁：阅读 [分布式锁](DistributedLock.md)
 - 调整 API 宿主、公共配置、CORS 或认证：阅读 [WebAPI 公共能力](WebAPI.md)
 - 迁移数据库查询或配置只读副本：阅读 [数据库读写分离](DatabaseReadWriteSeparation.md)
+- 首次启用可观测性：按[接入清单](ObservabilityServer.md#接入清单)准备独立观测库和管理端权限，再[开启业务宿主采集](Observability.md#从本机开始)
 - 为新表启用雪花 ID 分区：阅读 [PostgreSQL 分区表](PostgreSqlPartitionTable.md)
 - 新增任务宿主能力：阅读 [TaskService](TaskService.md)
 - 新增跨进程广播监听或切换事件后端：阅读 [进程广播事件](EventBus.md)

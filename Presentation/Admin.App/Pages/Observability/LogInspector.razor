@@ -1,0 +1,201 @@
+@using Application.Model.Observability
+@using System.Globalization
+@using System.Text.Json
+@implements IDisposable
+@inject ObservationRequest Requests
+
+<aside aria-label="日志详情">
+    <header>
+        <strong>日志详情</strong>
+        @if (detail != null)
+        {
+            <code>@Id</code>
+            <button title="复制日志编号" aria-label="复制日志编号" @onclick="() => CopyAsync(Id.ToString())"><Icon Type="copy" /></button>
+        }
+        @HeaderActions
+        @if (OnClose.HasDelegate)
+        {
+            <button title="关闭详情" aria-label="关闭详情" @onclick="OnClose"><Icon Type="close" /></button>
+        }
+    </header>
+    @if (error != null)
+    {
+        <p role="alert">@error</p><button @onclick="LoadAsync">重试</button>
+    }
+    else if (detail == null)
+    {
+        <p role="status"><Icon Type="loading" /> 正在加载日志</p>
+    }
+    else
+    {
+        var log = detail;
+        var severity = Logs.Group(log.SeverityNumber);
+        <div class="details">
+            @if (OutsidePage) { <small role="status">这条日志已移出当前页</small> }
+            <div class="summary">
+                <div class="service-name"><span class="badge level-@severity" title="@log.SeverityText">@Logs.Levels[severity]</span><strong>@(log.Service ?? "未标记服务")</strong></div>
+                <time>@Time(log.Timestamp ?? log.ObservedTimestamp ?? log.ReceivedTime)</time>
+            </div>
+            <h3>日志正文 <small>@log.BodyType</small>
+                @if (log.Body != null) { <button title="复制正文" aria-label="复制正文" @onclick="() => CopyAsync(log.Body)"><Icon Type="copy" /></button> }
+            </h3>
+            <pre class="body">@(log.Body == null ? "无正文" : log.BodyType == "StringValue" ? log.Body : ObservationJson.Format(log.Body))</pre>
+            @if (log.TraceId != null || log.SpanId != null)
+            {
+                <h3>关联调用</h3>
+                @if (log.TraceId != null)
+                {
+                    <div class="identifier"><span>Trace ID</span><code>@log.TraceId</code><button title="复制 Trace ID" aria-label="复制 Trace ID" @onclick="() => CopyAsync(log.TraceId)"><Icon Type="copy" /></button></div>
+                }
+                @if (log.SpanId != null)
+                {
+                    <div class="identifier"><span>Span ID</span><code>@log.SpanId</code><button title="复制 Span ID" aria-label="复制 Span ID" @onclick="() => CopyAsync(log.SpanId)"><Icon Type="copy" /></button></div>
+                }
+                <div class="related">
+                    @if (log.TraceId is { } traceId && CanTrace)
+                    {
+                        <button class="open-trace" @ref="traceButton" aria-haspopup="dialog" @onclick="() => OnOpenTrace.InvokeAsync((traceId, log.SpanId, traceButton))"><Icon Type="branches" />查看链路</button>
+                    }
+                    @if (log.TraceId != null) { <button title="同一自然日的链路日志" @onclick="() => OpenRelated(log, false)">同链路日志</button> }
+                    @if (log.TraceId != null && log.SpanId != null) { <button title="同一自然日的节点日志" @onclick="() => OpenRelated(log, true)">同节点日志</button> }
+                </div>
+            }
+            <nav>
+                <button aria-pressed="@(tab == 0 ? "true" : "false")" @onclick="() => tab = 0">属性 <small>@attributes.Count</small></button>
+                <button aria-pressed="@(tab == 1 ? "true" : "false")" @onclick="() => tab = 1">资源</button>
+                <button aria-pressed="@(tab == 2 ? "true" : "false")" @onclick="() => tab = 2">采集范围</button>
+            </nav>
+            @if (tab == 0)
+            {
+                @if (rawAttributes) { <pre>@log.Attributes</pre> }
+                <dl>
+                    @foreach (var pair in attributes) { <dt>@pair.Key</dt><dd>@pair.Value</dd> }
+                    @if (log.EventName.Length > 0) { <dt>事件名称</dt><dd>@log.EventName</dd> }
+                    @if (log.Environment != null) { <dt>环境</dt><dd>@log.Environment</dd> }
+                    @if (!string.IsNullOrWhiteSpace(log.MachineName)) { <dt>机器名称</dt><dd>@log.MachineName</dd> }
+                    <dt>原始级别</dt><dd>@log.SeverityText (@log.SeverityNumber)</dd>
+                    @if (log.Timestamp is { } timestamp) { <dt>事件时间</dt><dd>@Time(timestamp)</dd> }
+                    @if (log.ObservedTimestamp is { } observed) { <dt>观察时间</dt><dd>@Time(observed)</dd> }
+                    <dt>接收时间</dt><dd>@Time(log.ReceivedTime)</dd>
+                    <dt>Flags</dt><dd>@log.Flags</dd>
+                </dl>
+            }
+            else
+            {
+                @if (tab == 1 && log.Instance != null) { <h3>服务实例</h3><code>@log.Instance</code> }
+                <pre>@ObservationJson.Format(tab == 1 ? log.Resource : log.Scope)</pre>
+            }
+        </div>
+    }
+</aside>
+
+@code {
+    /// <summary>日志接收编号</summary>
+    [Parameter, EditorRequired] public long Id { get; set; }
+
+
+    /// <summary>当前用户是否可以打开链路</summary>
+    [Parameter] public bool CanTrace { get; set; }
+
+
+    /// <summary>向日志页传递链路、目标节点及关闭后应聚焦的按钮</summary>
+    [Parameter] public EventCallback<(string TraceId, string? SpanId, ElementReference Button)> OnOpenTrace { get; set; }
+
+
+    /// <summary>自动刷新后当前日志已不在本页列表中</summary>
+    [Parameter] public bool OutsidePage { get; set; }
+
+
+    /// <summary>关闭面板</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
+
+
+    /// <summary>日志抽屉和独立标签的标题栏操作</summary>
+    [Parameter] public RenderFragment? HeaderActions { get; set; }
+
+    private ElementReference traceButton;
+    private bool rawAttributes;
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly List<KeyValuePair<string, string>> attributes = [];
+    private LogDetail? detail;
+    private string? error;
+    private int tab;
+
+
+    /// <summary>首次打开时读取完整记录</summary>
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+
+    /// <summary>加载原始日志和属性，保留复合值及重复键</summary>
+    private async Task LoadAsync()
+    {
+
+        error = null;
+        attributes.Clear();
+        try
+        {
+            var value = await Http.GetFromJsonAsync<LogDetail>($"ObservabilityLog/GetLog?id={Id}", JsonHelper.DeserializeOpts, lifetime.Token);
+            if (lifetime.IsCancellationRequested) return;
+            if (value == null) throw new JsonException();
+            var fields = ObservationJson.ReadArray(value.Attributes);
+            rawAttributes = fields == null;
+            if (fields is { } data)
+            {
+                foreach (var item in data.EnumerateArray())
+                {
+                    if (!item.TryGetProperty("key", out var key) || !item.TryGetProperty("value", out var typed)) continue;
+                    foreach (var field in typed.EnumerateObject())
+                        attributes.Add(new(key.ToString(), field.Value.ValueKind == JsonValueKind.String ? field.Value.ToString() : field.Value.GetRawText()));
+                }
+            }
+            detail = value;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or OperationCanceledException)
+        {
+            if (lifetime.IsCancellationRequested || Requests.HandleDenied(exception, ObservationRequest.Logs)) return;
+            error = exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound } ? "未找到日志，记录可能已过期" : "日志详情加载失败";
+        }
+
+    }
+
+
+    /// <summary>按链路、节点和本地自然日打开独立日志标签</summary>
+    private void OpenRelated(LogDetail log, bool node)
+    {
+
+        var time = (log.Timestamp ?? log.ObservedTimestamp ?? log.ReceivedTime).LocalDateTime;
+        var day = time.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        var target = node ? $"span/{log.TraceId}/{log.SpanId}" : $"trace/{log.TraceId}";
+        NavigationManager.NavigateTo($"observability/logs/{target}/{day}");
+
+    }
+
+
+    /// <summary>保留时间精度并转换到浏览器本地时区</summary>
+    private static string Time(DateTimeOffset time) => time.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.ffffff zzz");
+
+
+    /// <summary>复制完整正文或标识</summary>
+    private async Task CopyAsync(string text)
+    {
+
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            Message.Success("已复制");
+        }
+        catch (JSException) { Message.Error("浏览器未允许访问剪贴板"); }
+
+    }
+
+
+    /// <summary>切换记录时取消旧的详情请求</summary>
+    public void Dispose()
+    {
+
+        lifetime.Cancel();
+        lifetime.Dispose();
+
+    }
+}

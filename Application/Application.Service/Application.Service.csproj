@@ -20,6 +20,7 @@
 		<ProjectReference Include="..\Application.Interface\Application.Interface.csproj" />
 		<ProjectReference Include="..\..\Infrastructure\EventBus\EventBus.csproj" />
 		<ProjectReference Include="..\..\Infrastructure\Logger.Database\Logger.Database.csproj" />
+		<ProjectReference Include="..\..\Infrastructure\Observability.Database\Observability.Database.csproj" />
 		<ProjectReference Include="..\..\Repository\Repository.csproj" />
 		<ProjectReference Include="..\Application.Model\Application.Model.csproj" />
 	</ItemGroup>

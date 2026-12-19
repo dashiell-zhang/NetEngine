@@ -12,6 +12,7 @@
 | QueueTask、QueueTaskTrace、TaskSetting | `QueueTask.Database` | 接入模块的业务库和迁移 |
 | Log | `Logger.Database` | `LogDatabaseContext` |
 | EventBusStream、EventBusMessage、EventBusTrace | `EventBus.Database` | `EventBusDatabaseContext` |
+| TelemetryLog、TelemetrySpan、TelemetryMetric | [Observability.Database](ObservabilityServer.md) | 独立观测库 `ObservabilityDatabaseContext` |
 
 `Infrastructure/Repository.Core` 提供 CD、CUD、基础上下文、PostgreSQL 分区保存适配、维护及连接检查。它不包含具体业务实体，当前只支持 EF Core 与 PostgreSQL。CD 是 CLR 公共基类，不要单独将它加入 EF 实体模型
 
@@ -77,7 +78,7 @@ services.AddQueueTaskDatabase<OrderDatabaseContext>(
 | 共享日志表维护 | 各服务竞争相同锁目标、库编号、前缀及数据库标识 |
 | Redis EventBus | 需要互通的实例使用相同 Redis 目标、库编号和 Scope，不跟随业务锁隔离 |
 
-三个模板宿主支持以下可选连接项；未配置时由宿主明确选择表中的默认目标，组件自身不读取业务配置节
+下表列出三个业务宿主使用的必填及可选连接。组件自身不读取业务配置节，默认目标由宿主选择。独立接收端的写入连接见[观测接入清单](ObservabilityServer.md#接入清单)
 
 | 配置项 | 用途 | 未配置时 |
 |---|---|---|
@@ -85,18 +86,19 @@ services.AddQueueTaskDatabase<OrderDatabaseContext>(
 | `dbReadConnection` | 当前业务读库 | 当前业务主库 |
 | `logConnection` | 日志写库 | 当前业务主库 |
 | `logReadConnection` | 管理端日志读库 | 日志写库 |
+| `observabilityReadConnection` | `Admin.WebAPI` 的[性能监控、链路追踪和日志查询读库](ObservabilityServer.md#管理端接入) | 留空或省略时关闭三项查询 |
 | `eventBusConnection` | 数据库广播主库 | 当前业务主库 |
 | `redisConnection` | 宿主默认业务缓存与锁的 Redis | 必填 |
 | `idRedisConnection` | ID 专用 Redis | 当前业务 Redis |
 | `logRedisConnection` | 日志维护锁 Redis | ID Redis |
 | `eventBusRedisConnection` | Redis 广播目标 | 当前业务 Redis |
 
-除 `dbReadConnection`、`logReadConnection` 支持空白回退外，其他可选连接应省略配置项以使用默认目标，不要填写空字符串。环境变量使用 `ConnectionStrings__logConnection` 等双下划线形式，部署示例见 [部署配置生成器](Deployment.md#业务与共享组件连接)
+`dbReadConnection`、`logReadConnection` 支持空白回退，`observabilityReadConnection` 留空表示禁用。其他可选连接应省略配置项以使用默认目标，不要填写空字符串。环境变量使用 `ConnectionStrings__logConnection` 等双下划线形式，部署示例见 [部署配置生成器](Deployment.md#业务与共享组件连接)
 
 拆分部署时要显式配置共享用途，不能依赖各宿主不同的默认业务 Redis。`DatabaseIdentity:Business` 和 `DatabaseIdentity:Log` 是稳定维护目标标识；同一物理维护目标使用相同值，值中不包含凭据。不同表的锁还包含实际 database、schema 和表名
 
 ## 工具与健康检查
 
-数据库工具独立选择写模型，默认读取 Repository.Tool/appsettings.json，参见 [数据库工具](RepositoryTool.md)。模板三个模型使用 public 中不同的迁移历史表。迁移只在本机 Debug 下进行，保留当前 Debug 模型注释和外键约定
+[数据库工具](RepositoryTool.md#ef-core-迁移)独立选择写模型，读取自身配置。业务、日志、事件和观测模型各有独立的迁移历史表。在本机用 Debug 管理迁移，保留当前 Debug 模型注释和外键约定
 
 宿主显式注册 `DatabaseHealthCheck<TContext>` 并为每个目标命名。它只检查连接可访问性，不查询 User 表、不建表，也不证明模型、迁移或复制延迟正确。WebAPI.Core 提供健康检查管线，不默认注册任何业务数据库

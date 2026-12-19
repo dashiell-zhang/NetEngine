@@ -1,0 +1,98 @@
+.waterfall { display: flex; flex-direction: column; flex: 1; min-height: 320px; }
+.metrics, .legend, .warning, .tools, .tools label, .label, .span-name, .ruler { display: flex; align-items: center; }
+.metrics { flex-wrap: wrap; gap: 8px 18px; padding: 10px 16px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.metrics strong { font-size: 14px; max-width: 100%; overflow-wrap: anywhere; color: var(--ink); margin-right: auto; }
+.metrics b { color: var(--ink); font-family: var(--mono); font-weight: 600; }
+.metrics .error-link { border: 0; background: #fff0f0; color: var(--danger); min-height: 24px; font-size: 12px; }
+.legend { overflow-wrap: anywhere; gap: 6px; min-width: 0; }
+.legend i { width: 9px; height: 9px; border-radius: 2px; flex-shrink: 0; }
+.warning { color: #945305; background: #fffaea; gap: 8px; padding: 6px 16px; flex-wrap: wrap; }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) 9px var(--detail-width, clamp(316px, 30%, 440px)); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 245px; border-bottom: 1px solid var(--line); }
+.canvas { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.tools { gap: 5px; height: 45px; padding: 6px 9px; border-bottom: 1px solid var(--line); }
+.tools button { color: var(--muted); border: 0; }
+.tools .scale { font: 12px var(--mono); background: var(--wash); }
+.tools label { flex: 1; gap: 6px; color: var(--muted); min-width: 0; }
+.tools input { width: min(100%, 270px); min-width: 0; padding: 4px; border: 0; border-radius: 3px; color: var(--ink); }
+.plot { flex: 1; min-height: 0; overflow: auto; container-type: inline-size; scrollbar-width: thin; scrollbar-color: #bfccdb transparent; scroll-padding-top: 34px; }
+.tree-row {
+    --call: clamp(226px, 43cqw, 440px);
+    display: grid;
+    grid-template-columns: var(--call) 1fr;
+    width: calc(var(--call) + (100cqw - var(--call)) * var(--zoom));
+    background: white;
+    border-bottom: 1px solid #edf1f6;
+    min-height: 32px;
+    font-size: 12px;
+}
+.ruler { z-index: 2; position: sticky; top: 0; background: var(--wash); color: var(--muted); border-color: var(--line); }
+.ticks { position: relative; height: 14px; font: 11px var(--mono); }
+.ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.ticks span:first-child { transform: translateX(4px); }
+.ticks span:last-child { transform: translateX(calc(-100% - 4px)); }
+.node { cursor: pointer; }
+.plot[data-zoomed] :is(.track, .ticks) { cursor: grab; user-select: none; }
+.plot[data-panning], .plot[data-panning] :is(.track, .ticks) { cursor: grabbing; }
+.node:hover { background: #f4f9ff; }
+.node.active { background: #e9f4ff; }
+.label {
+    min-width: 0;
+    background: inherit;
+    position: sticky;
+    z-index: 1;
+    left: 0;
+    border-right: 1px solid var(--line);
+    padding: 0 8px 0 calc(7px + var(--depth, 0) * 12px);
+    height: 100%;
+}
+.ruler .label { padding-left: 15px; }
+.active .label { box-shadow: inset 3px 0 var(--accent); }
+.label i { background: var(--service); width: 4px; height: 15px; border-radius: 2px; flex-shrink: 0; margin-right: 6px; }
+.label::before {
+    position: absolute;
+    content: '';
+    background: repeating-linear-gradient(90deg, #dce3ec 0 1px, transparent 1px 12px);
+    width: calc(var(--depth, 0) * 12px);
+    left: 17px;
+    top: 0;
+    bottom: 0;
+    pointer-events: none;
+}
+.label button.fold, .label button.span-name { min-width: 0; min-height: 26px; padding: 0; border: 0; background: transparent; }
+.label .fold, .leaf { flex: 0 0 21px; color: var(--muted); }
+.label .fold ::deep .anticon { font-size: 10px; }
+.label button.span-name { flex: 1; justify-content: flex-start; text-align: left; }
+.span-name span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.span-name ::deep .anticon { flex: none; font-size: 12px; }
+.failed .span-name, .failed .timing { color: var(--danger); }
+.active .span-name { font-weight: 600; }
+.track {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(to right, #dbe2ecab 1px, transparent 1px) 0 0 / calc(25% / var(--zoom)) 100%;
+}
+.bar { position: absolute; min-width: 3px; max-width: 100%; top: 8px; bottom: 8px; border-radius: 3px; background: var(--service); transform: translateX(-1px); }
+.failed .bar { background: #d44052; }
+.timing { position: absolute; top: 50%; transform: translateY(-50%); padding: 0 6px; font: 11px var(--mono); color: var(--muted); white-space: nowrap; }
+.node .inside { color: white; }
+.no-match { color: var(--muted); text-align: center; padding: 32px; }
+@container (max-width: 800px) {
+    .waterfall { display: block; flex: none; min-height: 0; }
+    .workspace { grid-template-columns: 100%; grid-template-rows: auto auto; }
+    .workspace ::deep observation-splitter { display: none; }
+    .plot { flex: none; height: clamp(215px, 43dvh, 380px); }
+    .metrics { gap: 6px 12px; padding: 10px; }
+}
+@container (max-width: 540px) {
+    .tree-row { --call: min(48cqw, 224px); }
+    .ticks span:nth-child(even) { display: none; }
+    .timing { font-size: 10px; padding: 0 3px; }
+    .label { padding-left: calc(2px + var(--depth, 0) * 7px); }
+    .label::before { display: none; }
+    .metrics strong { flex-basis: 100%; }
+    .tools { padding: 4px; gap: 0; }
+}
+@container (max-width: 410px) {
+    .ticks { font-size: 10px; }
+    .ticks span:nth-last-child(3) { transform: translateX(-75%); }
+}

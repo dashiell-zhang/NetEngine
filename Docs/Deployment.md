@@ -15,7 +15,9 @@
 
 生成器只负责生成文件，不会连接服务器、复制文件、安装服务或执行部署命令
 
-[OpenTelemetry](Observability.md#配置参考) 默认关闭。启用时在各服务端宿主的配置中填写 `OpenTelemetry:ServiceName` 和 `OpenTelemetry:Otlp:Endpoint`。接收端要求认证时，通过部署环境注入请求头。跨进程追踪所需的[附表](RepositoryTool.md#追踪附表)由对应数据库的迁移入口管理。
+[OpenTelemetry](Observability.md#配置参考) 默认关闭。三个业务宿主已预设服务名，启用后通过 `HttpProtobuf` 上报。基础配置指向 `http://127.0.0.1:4318`，`Development` 环境覆盖为 `https://localhost:4318`。生成器不部署 `Observability.Server`，也不初始化观测库。使用内置方案时，先按[接入清单](ObservabilityServer.md#接入清单)单独部署接收端，再配置需要采集的宿主。
+
+接收端在其他机器或容器时，用 `OpenTelemetry__Otlp__Endpoint` 指定可访问的 HTTPS 基础地址。按 [systemd 采集密钥](#systemd-采集密钥)配置 `X-Api-Key`，不要把接收端的数据库写连接分发给采集宿主。若使用 [SigNoz](SigNoz.md#接入宿主)，更换 OTLP 目标和认证配置；仓库中的 Compose 仅用于本机联调。跨进程追踪所需的[附表](RepositoryTool.md#追踪附表)由对应数据库的迁移入口管理。
 
 ## 快速使用
 
@@ -88,8 +90,29 @@ systemd 服务按顺序读取 `<DeployRoot>/config/shared.env` 和各宿主的 `
 - 共享日志库使用一致的 `logConnection`、`logRedisConnection` 和 `DatabaseIdentity:Log`；各宿主使用稳定 Project，同 Project 保留期一致
 - Redis 广播需要互通时使用相同 `eventBusRedisConnection`、库编号、Scope 和保留期；数据库广播使用共同的 `eventBusConnection`
 - `dbReadConnection` 对应本业务写库，`logReadConnection` 对应日志写库，不能将日志查询默认路由到业务读库
+- 仅需在管理后台查询自研接收端的数据时，给 `Admin.WebAPI` 单独设置 `ConnectionStrings__observabilityReadConnection`。该连接留空时不启用观测查询，不会回退到业务库或日志库
 
 各上下文的数据源和连接池由 Npgsql 提供程序按连接配置管理，不能简单按上下文数量推算连接池数量。示例中的连接上限需要结合实际连接池、副本数量和数据库容量调整。配置生成不创建数据库结构、不执行迁移，也不安装这些 env 文件。部署前分别通过 [数据库工具](RepositoryTool.md) 准备所需业务、日志和事件模型
+
+## systemd 采集密钥
+
+[systemd 环境变量](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Environment=)的名称不能包含连字符。不要将 PowerShell 示例的 `OpenTelemetry__Otlp__Headers__X-Api-Key` 写入 `EnvironmentFile`，也不要将请求头改成 `X_Api_Key`。普通开关 `OpenTelemetry__Enabled=true` 和目标地址仍可放在对应宿主的环境文件中。
+
+在服务器上，由部署系统把下列配置合并到**采集宿主**工作目录中的 `appsettings.Production.json`。如果运行环境不是 `Production`，改用实际的 `appsettings.{Environment}.json`，注意 Linux 文件名区分大小写。
+
+```json
+{
+  "OpenTelemetry": {
+    "Otlp": {
+      "Headers": {
+        "X-Api-Key": "<替换为接收端密钥>"
+      }
+    }
+  }
+}
+```
+
+仅向需要上报的宿主提供密钥。配置文件应由部署账号管理，只允许对应服务账号和管理员读取，不放入仓库、发布包或 `Admin.App` 静态目录。部署替换工作目录时，在启动前重新挂载或注入配置。重启宿主后用新请求确认管理端收到数据；切换目标时移除旧平台的请求头。
 
 ## 配置说明
 

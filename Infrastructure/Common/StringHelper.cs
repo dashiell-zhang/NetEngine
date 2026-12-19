@@ -308,7 +308,7 @@ public partial class StringHelper
 
 
     /// <summary>
-    /// Model对象转换为Uri网址参数形式
+    /// 将模型转换为查询参数，保留带偏移时间的小数秒精度
     /// </summary>
     /// <param name="obj">Model对象</param>
     /// <param name="url">前部分网址</param>
@@ -347,7 +347,7 @@ public partial class StringHelper
             }
             else if (value is DateTimeOffset dateTimeOffset)
             {
-                stringValue = dateTimeOffset.ToString("yyyy/MM/dd HH:mm:ss zzz", CultureInfo.InvariantCulture);
+                stringValue = dateTimeOffset.ToString("yyyy/MM/dd HH:mm:ss.FFFFFFF zzz", CultureInfo.InvariantCulture);
             }
             else if (value is DateTime dateTime)
             {

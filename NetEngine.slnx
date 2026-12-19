@@ -17,6 +17,7 @@
   </Folder>
   <Folder Name="/Infrastructure/">
     <Project Path="Infrastructure/Observability.Core/Observability.Core.csproj" />
+    <Project Path="Infrastructure/Observability.Database/Observability.Database.csproj" />
     <Project Path="Infrastructure/Observability/Observability.csproj" />
     <Project Path="Infrastructure/Repository.Core/Repository.Core.csproj" />
     <Project Path="Infrastructure/QueueTask.Database/QueueTask.Database.csproj" />
@@ -42,6 +43,7 @@
     <Project Path="Presentation/Admin.App/Admin.App.csproj" />
     <Project Path="Presentation/Admin.WebAPI/Admin.WebAPI.csproj" />
     <Project Path="Presentation/Client.WebAPI/Client.WebAPI.csproj" />
+    <Project Path="Presentation/Observability.Server/Observability.Server.csproj" />
     <Project Path="Presentation/TaskService/TaskService.csproj" />
   </Folder>
   <Folder Name="/ProjectCore/">

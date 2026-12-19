@@ -1,0 +1,49 @@
+<ObservationSelect TValue="string" Label="@Label" IconType="@IconType" Width="100%" Searchable Options="options"
+                   Value="@(Value ?? string.Empty)" ValueChanged="ChangeAsync" />
+
+@code {
+    /// <summary>筛选字段的可访问名称</summary>
+    [Parameter, EditorRequired] public required string Label { get; set; }
+
+
+    /// <summary>不限制该字段时的选项名称</summary>
+    [Parameter, EditorRequired] public required string AllLabel { get; set; }
+
+
+    /// <summary>字段图标</summary>
+    [Parameter] public string IconType { get; set; } = "cluster";
+
+
+    /// <summary>当前时间窗口内的去重名称</summary>
+    [Parameter, EditorRequired] public required string[] Names { get; set; }
+
+
+    /// <summary>当前精确筛选的名称</summary>
+    [Parameter] public string? Value { get; set; }
+
+
+    /// <summary>选择或清空筛选条件</summary>
+    [Parameter] public EventCallback<string?> ValueChanged { get; set; }
+
+    private (string Value, string Label)[] options = [];
+
+
+    /// <summary>保留其他时间窗口或监控页传入的选中值</summary>
+    protected override void OnParametersSet()
+    {
+
+        var names = !string.IsNullOrEmpty(Value) && !Names.Contains(Value) ? [Value, .. Names] : Names;
+        options = [(string.Empty, AllLabel), .. names.Select(name => (name, name))];
+
+    }
+
+
+    /// <summary>清除和选择全部视作同一条件，忽略组件回填时的重复通知</summary>
+    private Task ChangeAsync(string? value)
+    {
+
+        if ((value ?? string.Empty) == (Value ?? string.Empty)) return Task.CompletedTask;
+        return ValueChanged.InvokeAsync(string.IsNullOrEmpty(value) ? null : value);
+
+    }
+}

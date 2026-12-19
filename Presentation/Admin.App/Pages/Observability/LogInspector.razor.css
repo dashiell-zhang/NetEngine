@@ -1,0 +1,35 @@
+aside { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; height: var(--panel); overflow-wrap: anywhere; }
+header, .identifier, .summary, .service-name, nav, .related, h3, button, header ::deep button { display: flex; align-items: center; gap: 7px; }
+header { min-height: 43px; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 14px; }
+header strong { margin-right: auto; white-space: nowrap; }
+button, header ::deep button { flex-shrink: 0; justify-content: center; cursor: pointer; background: transparent; color: var(--muted); height: 28px; min-width: 26px; padding: 0 5px; border: none; border-radius: 4px; font: inherit; }
+button:hover, header ::deep button:hover { color: var(--accent); background: var(--focus); }
+code, pre, time, dd { font: 12px/1.6 var(--mono); }
+code { color: #2b5a86; user-select: all; }
+header code { color: var(--muted); }
+pre { margin: 8px 0; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; background: var(--wash); border-radius: 5px; scrollbar-width: thin; }
+.body { color: #233850; background: #f5f8fc; border: 1px solid #e6ebf3; font-size: 13px; }
+.details { overflow: auto; padding: 14px 16px; scrollbar-width: thin; }
+.summary { flex-wrap: wrap; justify-content: space-between; }
+.service-name { min-width: 0; }
+time { font-size: 11px; color: var(--muted); }
+h3 { font-size: 13px; margin: 15px 0 5px; font-weight: 600; color: var(--ink); }
+h3 button { margin-left: auto; }
+small { color: var(--muted); font: 11px var(--mono); }
+.identifier { color: var(--muted); font-size: 12px; }
+.identifier span { min-width: 52px; }
+.identifier button { margin-left: auto; }
+.related { margin: 10px 0 18px; flex-wrap: wrap; }
+.related button { font-size: 12px; border: 1px solid var(--line); padding: 0 9px; }
+.related .open-trace { color: var(--accent); border-color: #bedafa; background: var(--focus); }
+nav { margin: 14px 0 10px; border-bottom: 1px solid var(--line); }
+nav button { padding: 0 9px; height: 36px; border-radius: 0; }
+nav button[aria-pressed=true] { color: var(--accent); box-shadow: inset 0 -2px var(--accent); font-weight: 600; }
+dl { display: grid; grid-template-columns: minmax(86px, 32%) minmax(0, 1fr); font-size: 12px; }
+dt, dd { margin: 0; white-space: pre-wrap; border-bottom: 1px solid #e9eef3; padding: 7px 8px; }
+dt { background: var(--wash); color: var(--muted); }
+dd { color: #185a84; }
+p { color: var(--muted); margin: 18px; }
+@container (max-width: 900px) {
+    .details { padding: 12px; }
+}

@@ -17,7 +17,7 @@
 - 基于雪花 ID、固定 UTC+8 周期的 PostgreSQL RANGE 分区表迁移与自动维护
 - Redis 分布式锁与内存锁
 - 文件存储、短信、数据库日志与本地文件日志
-- 可选的 OpenTelemetry 链路追踪、指标监控和日志采集，默认关闭
+- OpenTelemetry 采集与内置的[轻量观测服务](Docs/ObservabilityServer.md)，在管理后台查看链路、日志和性能指标
 - 队列任务与定时任务调度
 - 跨进程事件广播，用于多实例缓存失效、配置重载与本地状态刷新
 - OpenAI Chat Completions、Responses、Anthropic Messages 对话调用及 Jev（System One）结构化决策，见 [LLM 调用](Docs/LLM.md)
@@ -104,7 +104,7 @@ dotnet tool install --global dotnet-ef --version "11.0.1"
 
 已安装时先用 `dotnet ef --version` 检查，需要更新时执行 `dotnet tool update --global dotnet-ef --version "11.0.1"`。工具版本与项目保持一致，项目版本以 [Repository.Tool.csproj](Repository.Tool/Repository.Tool.csproj) 为准。工具用法见 [EF Core CLI 文档](https://learn.microsoft.com/en-us/ef/core/cli/dotnet) 和 [工具安装文档](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-tool-install#options)
 
-工具读取项目内的 [appsettings.json](Repository.Tool/appsettings.json)，业务、日志和数据库事件分别管理迁移与历史表。当前模板未包含迁移文件或模型快照，首次初始化空数据库时，需要先生成对应的初始迁移
+工具读取项目内的 [appsettings.json](Repository.Tool/appsettings.json)，各写上下文独立管理迁移与历史表。业务、日志和数据库事件首次初始化空库时需先生成各自的初始迁移。可选的 [OTLP 接收端](Docs/ObservabilityServer.md) 已包含独立观测库的初始迁移
 
 在 Visual Studio 中将 Repository.Tool 设为启动项目和程序包管理控制台的默认项目，使用 Debug。核对配置和空数据库目标后，按下面的顺序操作，每次生成迁移后先检查内容，再执行对应的数据库更新：
 
@@ -170,6 +170,16 @@ dotnet run --project Presentation/TaskService/TaskService.csproj --launch-profil
 
 多个宿主按顺序完成构建与启动，避免多个独立构建进程争用源码生成器输出。两个 WebAPI 宿主均提供 `/healthz`；检查通过表示当前业务缓存、已注册数据库连接和所选事件后端连接可用，不验证表结构、迁移状态或全部业务功能
 
+### 启用可观测性（可选）
+
+**采集默认关闭，启用后通过 `HttpProtobuf` 发往本机 NetEngine 轻量接收端**。三个业务宿主已预设不同的服务名，开发环境使用 `https://localhost:4318`，基础配置使用 `http://127.0.0.1:4318`。仅运行管理后台或业务接口时，不需要启动接收端。
+
+1. 在现有 PostgreSQL 实例上单独建观测库，应用已有迁移并[启动接收端](Docs/ObservabilityServer.md#准备观测库)。单实例无需额外的 Redis、Collector 或 ClickHouse。
+2. 给 `Admin.WebAPI` 配置[观测读连接和查询权限](Docs/ObservabilityServer.md#管理端接入)。在需要上报的宿主中[注入密钥、开启采集](Docs/Observability.md#从本机开始)，重启后访问普通业务接口。
+3. 在管理后台「可观测性」中按服务和机器查看性能，选中异常时段后进入链路，展开节点查看关联日志。三项功能沿用管理端账号并可分别授权。
+
+当线上写入量或查询并发持续增长，或需要自定义仪表盘与告警时，可按实际负载评估[切换到 SigNoz](Docs/SigNoz.md#接入宿主)。业务埋点不变，切换后在 SigNoz 查看新数据，原有观测库不会自动迁移。
+
 ## 使用文档
 
 详细使用说明统一放在 [Docs](Docs/README.md)：
@@ -185,8 +195,9 @@ dotnet run --project Presentation/TaskService/TaskService.csproj --launch-profil
 | [数据库工具](Docs/RepositoryTool.md) | 默认配置、Visual Studio 迁移和 JSON 索引差异 |
 | [ID 生成器](Docs/IdentifierGenerator.md) | 共享 Redis 节点分配、租约续期与发号边界 |
 | [数据库读写分离](Docs/DatabaseReadWriteSeparation.md) | 读写上下文用法、读库连接配置、一致性和多读库方案 |
+| [NetEngine 轻量接收端](Docs/ObservabilityServer.md) | 默认接收方案、观测库初始化、自动清理和管理端查询 |
 | [OpenTelemetry](Docs/Observability.md) | 启用链路、指标和日志，接入业务方法、队列和广播追踪 |
-| [SigNoz Community](Docs/SigNoz.md) | 本地启动 OTLP 接收端、存储和观测面板 |
+| [SigNoz Community](Docs/SigNoz.md) | 备选观测平台的本地部署、切换验证与回退 |
 | [数据库日志](Docs/DatabaseLogger.md) | 独立日志库、查询接入、按 Project 清理与文件恢复 |
 | [本地文件日志](Docs/LocalFileLogger.md) | 文件日志接入、缓冲、恢复与清理 |
 | [PostgreSQL 分区表](Docs/PostgreSqlPartitionTable.md) | 实体注解、UTC+8 周期单位、Migration 建表与子分区维护 |
@@ -209,10 +220,10 @@ dotnet run --project Presentation/TaskService/TaskService.csproj --launch-profil
 | `Repository.Tool` | EF Core 迁移与数据库工具宿主 |
 | `Infrastructure` | 缓存、锁、文件、短信、日志、可观测性、LLM、ID 生成等基础设施实现 |
 | `ProjectCore` | WebAPI 与 TaskService 宿主共用能力 |
-| `Presentation` | Client API、Admin API、Blazor 管理端与任务宿主 |
+| `Presentation` | Client API、Admin API、Blazor 管理端、任务宿主和独立的 OTLP 接收端 |
 | `SourceGenerator` | 编译期源码生成器及生成代码运行时支持 |
 | `InitData` | 管理员、角色、权限等初始化数据文件 |
-| `Deployment` | 部署配置生成器、模板、输入配置、生成产物和独立的本地观测环境 |
+| `Deployment` | 部署配置生成器、模板、输入配置、生成产物和独立的 SigNoz 本地环境 |
 | `Docs` | 公共能力和工具的详细使用文档 |
 
 WebAPI 与任务宿主通过 `Application.Interface` 调用应用服务，契约模型位于 `Application.Model`，实现类负责访问 `Repository / Infrastructure`；宿主引用实现项目完成服务注册，公共宿主能力位于 `ProjectCore`。详细职责、宿主引用关系和拆分原则见 [架构与项目边界](Docs/Architecture.md)

@@ -221,9 +221,73 @@
       "Remark": null,
       "ParentSign": "operations",
       "Type": 2
+    },
+    {
+      "Name": "可观测性",
+      "Sign": "observability",
+      "Remark": null,
+      "ParentSign": null,
+      "Type": 1
+    },
+    {
+      "Name": "链路追踪",
+      "Sign": "traces",
+      "Remark": null,
+      "ParentSign": "observability",
+      "Type": 1
+    },
+    {
+      "Name": "日志查询",
+      "Sign": "observability-logs",
+      "Remark": null,
+      "ParentSign": "observability",
+      "Type": 1
+    },
+    {
+      "Name": "性能监控",
+      "Sign": "observability-metrics",
+      "Remark": null,
+      "ParentSign": "observability",
+      "Type": 1
     }
   ],
   "FunctionRoutes": [
+    {
+      "Module": "Admin.WebAPI",
+      "Route": "Metric/Query",
+      "Remark": "查询性能监控指标",
+      "FunctionSign": "observability-metrics"
+    },
+    {
+      "Module": "Admin.WebAPI",
+      "Route": "ObservabilityLog/Search",
+      "Remark": "查询观测日志列表",
+      "FunctionSign": "observability-logs"
+    },
+    {
+      "Module": "Admin.WebAPI",
+      "Route": "ObservabilityLog/GetLog",
+      "Remark": "读取观测日志详情",
+      "FunctionSign": "observability-logs"
+    },
+    {
+      "Module": "Admin.WebAPI",
+      "Route": "Trace/Search",
+      "Remark": "查询链路列表",
+      "FunctionSign": "traces"
+    },
+    {
+      "Module": "Admin.WebAPI",
+      "Route": "Trace/GetTrace",
+      "Remark": "查询链路节点及关联日志",
+      "FunctionSign": "traces"
+    },
+    {
+      "Module": "Admin.WebAPI",
+      "Route": "Trace/GetSpan",
+      "Remark": "查询链路节点详情",
+      "FunctionSign": "traces"
+    },
     {
       "Module": "Admin.WebAPI",
       "Route": "Article/GetCategoryList",

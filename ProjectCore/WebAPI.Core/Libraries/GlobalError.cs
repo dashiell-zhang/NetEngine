@@ -8,7 +8,7 @@ public class GlobalError
 {
 
     /// <summary>
-    /// 返回统一错误响应，并在发生数据库并发冲突时提示刷新重试
+    /// 区分请求错误、数据库并发冲突与服务端故障，统一返回错误提示
     /// </summary>
     public static Task ErrorEvent(HttpContext httpContext)
     {
@@ -55,7 +55,9 @@ public class GlobalError
 
         logger.LogError("全局异常：{Content}", JsonHelper.ObjectToJson(content));
 
-        httpContext.Response.StatusCode = 400;
+        httpContext.Response.StatusCode = error is BadHttpRequestException badRequest
+            ? badRequest.StatusCode
+            : StatusCodes.Status500InternalServerError;
 
         return httpContext.Response.WriteAsJsonAsync(ret);
 

@@ -586,10 +586,15 @@ public class AuthorizeService(DatabaseContext db, IDistributedCache distributedC
     /// <param name="actorUserId">行为发起人用户ID</param>
     /// <param name="module">模块名称</param>
     /// <param name="route">路由地址</param>
+    /// <param name="requiredSign">必须明确绑定的功能标识</param>
     /// <returns></returns>
-    public async Task<bool> CheckFunctionAuthorizeAsync(long actorUserId, string module, string route)
+    public async Task<bool> CheckFunctionAuthorizeAsync(long actorUserId, string module, string route, string? requiredSign = null)
     {
-        var functionId = await db.FunctionRoute.Where(t => t.Module == module && t.Route == route).Select(t => t.FunctionId).FirstOrDefaultAsync();
+
+        var routes = db.FunctionRoute.Where(item => item.Module == module && item.Route == route);
+        if (requiredSign != null)
+            routes = routes.Where(item => db.Function.Any(function => function.Id == item.FunctionId && function.Sign == requiredSign));
+        var functionId = await routes.Select(item => item.FunctionId).FirstOrDefaultAsync();
 
         if (functionId != default)
         {
@@ -608,8 +613,9 @@ public class AuthorizeService(DatabaseContext db, IDistributedCache distributedC
         }
         else
         {
-            return true;
+            return requiredSign == null;
         }
+
     }
 
 

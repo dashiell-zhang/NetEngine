@@ -7,7 +7,7 @@ namespace Observability.Processors;
 /// <summary>
 /// 在进入 OTLP 批次前限制可导出的标签，移除动态 URL、查询内容及异常详情
 /// </summary>
-internal sealed class TraceContentProcessor(DatabaseTracingOptions database) : BaseProcessor<Activity>
+internal sealed class TraceContentProcessor(DatabaseTracingOptions database, bool development) : BaseProcessor<Activity>
 {
 
     /// <summary>
@@ -42,7 +42,7 @@ internal sealed class TraceContentProcessor(DatabaseTracingOptions database) : B
 
         foreach (var tag in activity.TagObjects.ToArray())
         {
-            if (!Allowed(tag.Key))
+            if (!Allowed(tag.Key) && !(development && IsSummary(activity, tag)))
                 activity.SetTag(tag.Key, null);
         }
 
@@ -67,6 +67,34 @@ internal sealed class TraceContentProcessor(DatabaseTracingOptions database) : B
                 item = new ActivityEvent("event", item.Timestamp);
             }
         }
+
+        if (development)
+        {
+            var outcome = activity.GetTagItem("netengine.cancelled") is true ? "cancelled"
+                : activity.Status == ActivityStatusCode.Error || activity.GetTagItem("error.type") is not null ? "error"
+                : "no_error_recorded";
+            activity.SetTag("netengine.outcome", outcome);
+
+            if (activity.Status == ActivityStatusCode.Error && activity.Source.Name is "NetEngine.Business" or "NetEngine.EventBus"
+                && activity.GetTagItem("error.type") is string exceptionType && !activity.Events.Any(item => item.Name == "exception"))
+            {
+                var tags = new ActivityTagsCollection { { "exception.type", exceptionType } };
+                activity.AddEvent(new ActivityEvent("exception", activity.StartTimeUtc + activity.Duration, tags));
+            }
+        }
+
+    }
+
+
+    /// <summary>
+    /// 开发环境只接收业务、广播和入站请求主动标记的布尔值与整数摘要
+    /// </summary>
+    private static bool IsSummary(Activity activity, KeyValuePair<string, object?> tag)
+    {
+
+        return activity.Source.Name is "NetEngine.Business" or "Microsoft.AspNetCore" or "NetEngine.EventBus"
+            && tag.Value is bool or int
+            && (tag.Key.StartsWith("netengine.input.", StringComparison.Ordinal) || tag.Key.StartsWith("netengine.output.", StringComparison.Ordinal));
 
     }
 
